@@ -1,8 +1,10 @@
 import expect from 'expect'
 import { DummyRepository } from './dummy-repository'
-import { datasourceManager, DynamoClient, getRepository } from '../../src'
+import { datasourceManager, DynamoClient, getRepository, isConditionalCheckFailed } from '../../src'
 import { Dummy } from '../entities/dummy'
 import sinon from 'sinon'
+import { randomUUID } from 'node:crypto'
+import { setTimeout } from 'node:timers/promises'
 
 const describeFloci = process.env.FLOCI_INTEGRATION === 'true' ? describe : describe.skip
 
@@ -30,6 +32,7 @@ describe('crud-repository', () => {
     it('select', async (): Promise<any> => {
         expect(1).toBe(1)
     })
+
     it('updateExpression', async (): Promise<any> => {
         const createTableStub = sinon.stub(DynamoClient.prototype, 'createTable').resolves()
         const updateStub = sinon.stub(DynamoClient.prototype, 'update').resolves()
@@ -251,6 +254,31 @@ describe('crud-repository', () => {
 
         expect(scanStub.calledWith(expected)).toBe(true)
     })
+
+    it('writes the mapped item with a condition only for putIfAbsent', async () => {
+        const putStub = sinon.stub(DynamoClient.prototype, 'put').resolves()
+        await datasourceManager.open({ entities: [Dummy] })
+        const repository = getRepository(Dummy)
+        const item = { id: 'one', adjustmentGroupId: 'group', adjustmentStatus: 'pending' }
+        const params = {
+            TableName: 'dummy_t',
+            Item: {
+                ...item,
+                'adjustmentGroupId#adjustmentStatus': 'group#pending',
+                'id#adjustmentStatus': 'one#pending'
+            }
+        }
+
+        await repository.putIfAbsent({ ...item })
+        expect(putStub.firstCall.args[0]).toEqual({
+            ...params,
+            ConditionExpression: 'attribute_not_exists(#partitionKey)',
+            ExpressionAttributeNames: { '#partitionKey': 'id' }
+        })
+
+        await repository.putOne({ ...item })
+        expect(putStub.secondCall.args[0]).toEqual(params)
+    })
 })
 
 describeFloci('crud-repository floci integration', () => {
@@ -284,6 +312,62 @@ describeFloci('crud-repository floci integration', () => {
 
         expect(item).toBeDefined()
         expect(item?.id).toBe(id)
+    })
+
+    it('preserves the first insert and finds it through a composite index', async () => {
+        const repository = getRepository(Dummy)
+        const id = randomUUID()
+        const where = { adjustmentGroupId: id, adjustmentStatus: 'pending' }
+        const original = { id, ...where, lineItemNumber: 1, lineItemName: 'first' }
+        await repository.putIfAbsent({ ...original })
+
+        await expect(repository.putIfAbsent({ ...original, lineItemName: 'duplicate' }))
+            .rejects.toMatchObject({ name: 'ConditionalCheckFailedException' })
+        expect(await repository.findOne(id)).toMatchObject(original)
+
+        const options = { index: 'adjustmentGroupIdStatusIndex2', where }
+        let items = await repository.findAll(options)
+        for (let attempt = 0; items.length === 0 && attempt < 20; attempt++) {
+            await setTimeout(100)
+            items = await repository.findAll(options)
+        }
+        expect(items).toMatchObject([original])
+    })
+
+    it('allows exactly one concurrent insert for the same primary key', async () => {
+        const repository = getRepository(Dummy)
+        const id = randomUUID()
+        const item = { id, adjustmentGroupId: id, adjustmentStatus: 'pending' }
+        const results = await Promise.allSettled([
+            repository.putIfAbsent({ ...item, lineItemName: 'first' }),
+            repository.putIfAbsent({ ...item, lineItemName: 'second' })
+        ])
+
+        const winners = results.filter(result => result.status === 'fulfilled')
+        const duplicates = results.filter(result => result.status === 'rejected')
+        expect(winners).toHaveLength(1)
+        expect(duplicates).toHaveLength(1)
+        expect(isConditionalCheckFailed(duplicates[0].reason)).toBe(true)
+        expect(await repository.findOne(id)).toMatchObject(winners[0].value)
+    })
+
+    it('checks a conditional insert when its transaction commits', async () => {
+        const repository = getRepository(Dummy)
+        const id = randomUUID()
+        const item = { id, adjustmentGroupId: id, adjustmentStatus: 'pending' }
+        await repository.putOne({ ...item, lineItemName: 'original' })
+
+        const runner = repository.manager.connection.createQueryRunner()
+        await runner.startTransaction()
+        try {
+            await repository.putIfAbsent({ ...item, lineItemName: 'duplicate' })
+            const [commit] = await Promise.allSettled([runner.commitTransaction()])
+            expect(commit.status === 'rejected' && isConditionalCheckFailed(commit.reason)).toBe(true)
+        } finally {
+            if (runner.isTransactionActive) await runner.rollbackTransaction()
+            await runner.release()
+        }
+        expect(await repository.findOne(id)).toMatchObject({ lineItemName: 'original' })
     })
 
     it('returns both rows for same-field OR filter (bug repro against real DynamoDB)', async () => {

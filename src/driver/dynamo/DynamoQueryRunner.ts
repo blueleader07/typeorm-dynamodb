@@ -25,7 +25,6 @@ import { UpdateExpressionParams } from './helpers/param-helper'
 // Transaction operation types
 interface TransactionOperation {
     type: 'put' | 'delete' | 'update' | 'conditionCheck'
-    tableName: string
     data?: any
 }
 
@@ -35,6 +34,7 @@ interface TransactionPutOperation extends TransactionOperation {
         TableName: string
         Item: ObjectLiteral
         ConditionExpression?: string
+        ExpressionAttributeNames?: Record<string, string>
     }
 }
 
@@ -326,25 +326,28 @@ export class DynamoQueryRunner implements QueryRunner {
      */
     async putOne (
         tableName: string,
-        doc: ObjectLiteral
+        doc: ObjectLiteral,
+        partitionKeyIfAbsent?: string
     ): Promise<ObjectLiteral> {
+        const params: TransactionPutOperation['params'] = {
+            TableName: tableName,
+            Item: doc
+        }
+        if (partitionKeyIfAbsent !== undefined) {
+            params.ConditionExpression = 'attribute_not_exists(#partitionKey)'
+            params.ExpressionAttributeNames = { '#partitionKey': partitionKeyIfAbsent }
+        }
+
         if (this.isTransactionActive) {
             // Add to transaction buffer
             this.transactionBuffer.push({
                 type: 'put',
-                params: {
-                    TableName: tableName,
-                    Item: doc
-                }
-            } as TransactionPutOperation)
+                params
+            })
             return doc
         }
 
         // Execute immediately if no transaction
-        const params = {
-            TableName: tableName,
-            Item: doc
-        }
         await getDocumentClient().put(params)
         return doc
     }

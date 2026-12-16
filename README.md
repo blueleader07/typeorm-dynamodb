@@ -265,6 +265,23 @@ The following operations participate in transactions when a transaction is activ
 - **`updateOne(tableName, key, updateExpression, values)`** - Update a single item
 - **Entity Manager operations**: `put()`, `delete()`, `update()`
 
+### Conditional Inserts
+
+Use `putIfAbsent()` to create an item only if its primary key is absent. The repository applies its usual single-item mapping, including generated columns and composite index keys, and DynamoDB checks the condition as part of the write.
+
+```typescript
+import { getRepository, isConditionalCheckFailed } from 'typeorm-dynamodb'
+
+try {
+    await getRepository(Job).putIfAbsent({ id: 'job-1', status: 'queued' })
+} catch (error) {
+    if (!isConditionalCheckFailed(error)) throw error
+    // The item already exists.
+}
+```
+
+In a transaction, handle the condition failure when committing the transaction.
+
 ### Conditional Updates
 
 Add a `condition` to apply a DynamoDB `ConditionExpression` to an update. Use placeholders that differ from the update's own `#field`/`:field` names:
