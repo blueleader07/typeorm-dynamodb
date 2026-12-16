@@ -11,7 +11,7 @@ export class DynamoReadStream<Entity extends ObjectLiteral> extends Stream.Reada
         repository: DynamoRepository<Entity>,
         options: ScanOptions
     ) {
-        super()
+        super({ objectMode: true })
         this.repository = repository
         this.options = options
     }
@@ -35,9 +35,6 @@ export class DynamoReadStream<Entity extends ObjectLiteral> extends Stream.Reada
                     this.push(null)
                 }
             })
-            .catch((error: any) => {
-                console.error(error)
-                throw new Error('failed to stream dynamodb results')
-            })
+            .catch(error => this.destroy(error))
     }
 }

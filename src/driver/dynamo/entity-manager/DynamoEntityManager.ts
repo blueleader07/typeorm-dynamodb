@@ -27,6 +27,7 @@ import { ScanOptions } from '../models/ScanOptions'
 import { dynamoBatchHelper } from '../helpers/DynamoBatchHelper'
 import { BatchWriteItem } from '../models/BatchWriteItem'
 import { DataSource } from 'typeorm/data-source'
+import { EntityMetadata } from 'typeorm/metadata/EntityMetadata'
 import { mixin, isEmpty } from '../helpers/DynamoObjectHelper'
 import { getDocumentClient } from '../DynamoClient'
 import { unmarshall } from '@aws-sdk/util-dynamodb'
@@ -109,19 +110,32 @@ export class DynamoEntityManager extends EntityManager {
         entityClassOrName: EntityTarget<Entity>,
         options?: FindOptions | any
     ): Promise<Entity[]> {
-        options = options || {}
-        const dbClient = getDocumentClient()
         const metadata = this.connection.getMetadata(entityClassOrName)
+        const results = await this.readPage(metadata, options || {})
+        const items = this.hydrateItems(metadata, unmarshallAll(results.Items)) as Entity[]
+        return Object.assign(items, { lastEvaluatedKey: results.LastEvaluatedKey })
+    }
+
+    private readPage (metadata: EntityMetadata, options: FindOptions) {
+        const dbClient = getDocumentClient()
         const params = paramHelper.find(
             metadata.tablePath,
             options,
             metadata.indices
         )
-        const results = isEmpty(options.where)
-            ? await dbClient.scan(params)
-            : await dbClient.query(params)
-        const items: any = unmarshallAll(results.Items)
-        items.lastEvaluatedKey = results.LastEvaluatedKey
+        return isEmpty(options.where) ? dbClient.scan(params) : dbClient.query(params)
+    }
+
+    private hydrateItems (metadata: EntityMetadata, items: ObjectLiteral[]): ObjectLiteral[] {
+        const columns = metadata.columns.filter(column => column.transformer)
+        for (const item of items) {
+            for (const column of columns) {
+                const value = column.getEntityValue(item)
+                if (value !== undefined) {
+                    column.setEntityValue(item, this.connection.driver.prepareHydratedValue(value, column))
+                }
+            }
+        }
         return items
     }
 
@@ -169,7 +183,7 @@ export class DynamoEntityManager extends EntityManager {
                 remaining -= (results.Items || []).length
             }
         }
-        return items
+        return this.hydrateItems(metadata, items) as Entity[]
     }
 
     async scan<Entity> (
@@ -192,9 +206,8 @@ export class DynamoEntityManager extends EntityManager {
             params.ExclusiveStartKey = options.exclusiveStartKey
         }
         const results: any = await dbClient.scan(params)
-        const items: any = unmarshallAll(results.Items)
-        items.LastEvaluatedKey = results.LastEvaluatedKey
-        return items
+        const items = this.hydrateItems(metadata, unmarshallAll(results.Items))
+        return Object.assign(items, { LastEvaluatedKey: results.LastEvaluatedKey })
     }
 
     /**
@@ -224,8 +237,8 @@ export class DynamoEntityManager extends EntityManager {
             metadata.indices
         )
         const results = await dbClient.query(params)
-        const items: any = unmarshallAll(results.Items)
-        return items.length > 0 ? items[0] : null
+        const items = this.hydrateItems(metadata, unmarshallAll(results.Items))
+        return (items[0] as Entity | undefined) ?? null
     }
 
     /**
@@ -246,8 +259,8 @@ export class DynamoEntityManager extends EntityManager {
             metadata.indices
         )
         const results = await dbClient.query(params)
-        const items: any = unmarshallAll(results.Items)
-        return items.length > 0 ? items[0] : null
+        const items = this.hydrateItems(metadata, unmarshallAll(results.Items))
+        return (items[0] as Entity | undefined) ?? null
     }
 
     /**
@@ -330,9 +343,11 @@ export class DynamoEntityManager extends EntityManager {
         options: FindOptions,
         keyMapper?: KeyMapper
     ): Promise<number> {
-        const items: any[] = await this.find(target, options)
+        const metadata = this.connection.getMetadata(target)
+        const results = await this.readPage(metadata, options || {})
+        // DynamoDB deletes require keys in their persisted representation.
+        const items = unmarshallAll(results.Items)
         if (items.length > 0) {
-            const metadata = this.connection.getMetadata(target)
             keyMapper = keyMapper || DEFAULT_KEY_MAPPER
             const keys: any[] = items.map(keyMapper)
             await this.deleteMany(metadata.tablePath, keys)
@@ -412,11 +427,9 @@ export class DynamoEntityManager extends EntityManager {
                 .batchGet({
                     RequestItems: requestItems
                 })
-            if (response.Responses !== undefined) {
-                items = items.concat(response.Responses[metadata.tablePath])
-            }
+            items = items.concat(response.Responses?.[metadata.tablePath] || [])
         }
-        return items
+        return this.hydrateItems(metadata, items)
     }
 
     /**
