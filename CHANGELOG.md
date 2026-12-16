@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `repository.putIfAbsent()` atomically creates an item only if its primary key is absent. It uses the usual repository mapping, including composite index keys. Use `isConditionalCheckFailed()` to identify a duplicate. [PR #127](https://github.com/blueleader07/typeorm-dynamodb/pull/127)
+
+### Fixed
+
+- Entity reads now apply column transformers, including queries, scans, batch reads, and streams. `YesNoIndicatorTransformer` also accepts native booleans stored by earlier versions. [PR #128](https://github.com/blueleader07/typeorm-dynamodb/pull/128)
+
+### Security
+
+- Updated `minimatch` to 11.0.13 to address three security advisories. [GHSA-cf2h-pxjq-68xw](https://github.com/advisories/GHSA-cf2h-pxjq-68xw), [GHSA-hqmv-qgp3-jx75](https://github.com/advisories/GHSA-hqmv-qgp3-jx75), [GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4)
+
 ## [4.0.0] - 2026-11-06
 
 ### Added
