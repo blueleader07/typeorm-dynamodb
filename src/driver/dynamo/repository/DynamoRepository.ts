@@ -120,6 +120,11 @@ export class DynamoRepository<
         return this.manager.putOne(this.metadata.tableName, content)
     }
 
+    /** Inserts an item only if its primary key is absent. */
+    putIfAbsent (content: DeepPartial<Entity>) {
+        return this.manager.putOne(this.metadata.tableName, content, { ifAbsent: true })
+    }
+
     delete (
         criteria:
             | string

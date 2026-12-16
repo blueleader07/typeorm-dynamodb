@@ -254,7 +254,7 @@ export class DynamoEntityManager extends EntityManager {
      * Put a given entity into the database.
      * Unlike save method executes a primitive operation without cascades, relations and other operations included.
      * Executes fast and efficient INSERT query.
-     * Does not check if entity exist in the database, so query will fail if duplicate entity is being inserted.
+     * Replaces an existing item with the same primary key.
      * You can execute bulk inserts using this method.
      */
     async put<Entity> (
@@ -383,12 +383,14 @@ export class DynamoEntityManager extends EntityManager {
      */
     putOne<Entity> (
         entityClassOrName: EntityTarget<Entity>,
-        doc: ObjectLiteral
+        doc: ObjectLiteral,
+        options?: { ifAbsent?: boolean }
     ): Promise<ObjectLiteral> {
         const metadata = this.connection.getMetadata(entityClassOrName)
         indexedColumns(metadata, doc)
         populateGeneratedColumns(metadata, doc)
-        return this.dynamodbQueryRunner.putOne(metadata.tablePath, doc)
+        const partitionKey = options?.ifAbsent ? metadata.primaryColumns[0].propertyName : undefined
+        return this.dynamodbQueryRunner.putOne(metadata.tablePath, doc, partitionKey)
     }
 
     /**
