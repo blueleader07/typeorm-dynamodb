@@ -225,6 +225,46 @@ describe('repository transactions', () => {
         ] })
     })
 
+    it('executes paginated PartiQL SELECTs with parameters inside a repository transaction', async () => {
+        const execute = sinon.stub(DynamoClient.prototype, 'executeStatement')
+        execute.onFirstCall().resolves({ ...success, Items: [{ id: 'first' }], NextToken: 'more' })
+        execute.onSecondCall().resolves({ ...success, Items: [{ id: 'second' }] })
+        const commit = sinon.stub(DynamoClient.prototype, 'transactWrite').resolves(success)
+        const statement = '  \n-- Read committed rows\n/* page results */ sElEcT * FROM "transaction_uniqueness" WHERE id >= ?'
+        const parameters = ['first']
+
+        await getConnection().transaction(async (manager: DynamoEntityManager) => {
+            const rows = await manager.getRepository(UniqueAccount).executeStatement(statement, parameters)
+            expect(rows).toEqual([{ id: 'first' }, { id: 'second' }])
+        })
+
+        expect(execute.getCalls().map(call => call.args[0])).toEqual([
+            { Statement: statement, Parameters: parameters, NextToken: undefined },
+            { Statement: statement, Parameters: parameters, NextToken: 'more' }
+        ])
+        expect(commit.called).toBe(false)
+    })
+
+    it('rejects PartiQL writes inside a transaction and still forwards them outside it', async () => {
+        const execute = sinon.stub(DynamoClient.prototype, 'executeStatement').resolves(success)
+        const statements = [
+            'INSERT INTO "transaction_uniqueness" VALUE {\'id\': ?}',
+            ' -- Transaction write\n UpDaTe "transaction_uniqueness" SET value = ? WHERE id = ?',
+            '/* Transaction write */ DELETE FROM "transaction_uniqueness" WHERE id = ?'
+        ]
+
+        await getConnection().transaction(async (manager: DynamoEntityManager) => {
+            const repository = manager.getRepository(UniqueAccount)
+            for (const statement of statements) {
+                await expect(repository.executeStatement(statement)).rejects.toThrow('Only PartiQL SELECT statements')
+            }
+            expect(execute.called).toBe(false)
+        })
+
+        await getRepository(UniqueAccount).executeStatement(statements[2], ['first'])
+        expect(execute.firstCall.args[0]).toMatchObject({ Statement: statements[2], Parameters: ['first'] })
+    })
+
     it('snapshots ArrayBuffer and the exact byte ranges of offset views', async () => {
         const commit = sinon.stub(DynamoClient.prototype, 'transactWrite').resolves(success)
         const bytes = new Uint8Array([10, 20, 30, 40, 50, 60, 70, 80])
@@ -420,5 +460,21 @@ describe('repository transactions', () => {
         expect(await uniqueRepository.findOneBy({ id })).toBeNull()
         expect(await accountRepository.findOneBy({ id })).toBeNull()
         expect(await uniqueRepository.findOneBy({ id: `${id}-taken` })).toEqual({ id: `${id}-taken` })
+    })
+
+    itIntegration('reads committed values through a PartiQL SELECT while writes are buffered', async () => {
+        const id = randomUUID()
+        const before = { id, label: 'committed' }
+        const after = { id, label: 'buffered' }
+        await getRepository(UniqueAccount).putOne(before)
+
+        await getConnection().transaction(async (manager: DynamoEntityManager) => {
+            const repository = manager.getRepository(UniqueAccount)
+            await repository.putOne(after)
+            const statement = '-- Read the committed value\n/* before commit */ SELECT * FROM "transaction_uniqueness" WHERE id = ?'
+            await expect(repository.executeStatement(statement, [id])).resolves.toEqual([before])
+        })
+
+        await expect(getRepository(UniqueAccount).findOneBy({ id })).resolves.toEqual(after)
     })
 })
