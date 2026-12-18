@@ -99,21 +99,28 @@ export class DynamoEntityManager extends EntityManager {
     ) {
         const metadata = this.connection.getMetadata(entityClassOrName)
         const where = this.serializeValues(metadata, options.where)
-        const setValues = options.setValues && { ...this.serializeValues(metadata, options.setValues), ...where }
-        if (setValues) {
-            for (const primaryColumn of metadata.primaryColumns) {
-                const key = primaryColumn.propertyName
-                if (options.setValues[key] instanceof IfNotExists) {
-                    throw new Error(`ifNotExists cannot update primary key '${key}'.`)
-                }
+        const assignments = this.serializeValues(metadata, options.setValues)
+        const addValues = this.serializeValues(metadata, options.addValues)
+        const setValues = assignments && { ...assignments, ...where }
+        // Undefined entries in either clause generate REMOVE actions.
+        const addRemovals = Object.entries(addValues ?? {}).filter(([, value]) => value === undefined)
+        for (const primaryColumn of metadata.primaryColumns) {
+            const key = primaryColumn.propertyName
+            if (assignments?.[key] instanceof IfNotExists) {
+                throw new Error(`ifNotExists cannot update primary key '${key}'.`)
             }
-            indexedColumns(metadata, setValues, true, options.setValues)
+        }
+        if (setValues || addRemovals.length) {
+            const changes = { ...assignments, ...Object.fromEntries(addRemovals) }
+            indexedColumns(metadata, setValues ?? {}, true, changes)
+        }
+        if (setValues) {
             for (const primaryColumn of metadata.primaryColumns) {
                 delete setValues[primaryColumn.propertyName]
             }
         }
         const params = paramHelper.update(metadata.tablePath, {
-            ...options, where, setValues, addValues: this.serializeValues(metadata, options.addValues)
+            ...options, where, setValues, addValues
         })
 
         // Use the query runner's updateOne method to support transactions
