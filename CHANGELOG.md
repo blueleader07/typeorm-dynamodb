@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.2]
+
 ### Fixed
 
 - Repository writes now use the transaction's query runner in `DataSource.transaction()` and `@Transactional()`. Conditional writes can commit atomically with related writes, and transactions use the same column transformers and composite index mapping as ordinary writes. [Issue #130](https://github.com/blueleader07/typeorm-dynamodb/issues/130)
