@@ -225,6 +225,30 @@ describe('repository transactions', () => {
         ] })
     })
 
+    it('snapshots ArrayBuffer and the exact byte ranges of offset views', async () => {
+        const commit = sinon.stub(DynamoClient.prototype, 'transactWrite').resolves(success)
+        const bytes = new Uint8Array([10, 20, 30, 40, 50, 60, 70, 80])
+        const buffer = bytes.buffer
+        const typed = new Uint16Array(buffer, 2, 2)
+        const view = new DataView(buffer, 1, 3)
+
+        await getConnection().transaction(async (manager: DynamoEntityManager) => {
+            await manager.getRepository(UniqueAccount).batchWrite([
+                { type: 'PutRequest', item: { id: 'binary', buffer, typed, view } }
+            ])
+            bytes.fill(255)
+        })
+
+        const item = commit.firstCall.args[0].TransactItems?.[0].Put?.Item
+        expect(item?.buffer).toBeInstanceOf(ArrayBuffer)
+        expect(item?.typed).toBeInstanceOf(Uint16Array)
+        expect(item?.view).toBeInstanceOf(DataView)
+        expect([...new Uint8Array(item?.buffer)]).toEqual([10, 20, 30, 40, 50, 60, 70, 80])
+        const viewBytes = (value: ArrayBufferView) => [...new Uint8Array(value.buffer, value.byteOffset, value.byteLength)]
+        expect(viewBytes(item?.typed)).toEqual([30, 40, 50, 60])
+        expect(viewBytes(item?.view)).toEqual([20, 30, 40])
+    })
+
     it('uses the same transformed update payload inside and outside transactions', async () => {
         const update = sinon.stub(DynamoClient.prototype, 'update').resolves(success)
         const commit = sinon.stub(DynamoClient.prototype, 'transactWrite').resolves(success)
