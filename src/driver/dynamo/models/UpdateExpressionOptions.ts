@@ -59,32 +59,37 @@ export class UpdateExpressionOptions {
         const set: string[] = []
         const add: string[] = []
         const remove: string[] = []
-        const attributes = new Set<string>()
+        const paths = new Set<string>()
+        const aliases = new Map<string, string>()
         const alias = (attribute: string) => {
+            const existing = aliases.get(attribute)
+            if (existing !== undefined) return existing
             const prefix = attribute.replace(/[^a-zA-Z0-9_]/g, '_') || 'attribute'
             let token = prefix
             for (let suffix = 2; `#${token}` in names; suffix++) token = `${prefix}_${suffix}`
-            names[`#${token}`] = attribute
-            return `#${token}`
+            const name = `#${token}`
+            names[name] = attribute
+            aliases.set(attribute, name)
+            return name
         }
-        const removePath = (attribute: string) => documentPath.test(attribute)
-            ? attribute.replace(/[a-zA-Z_][a-zA-Z0-9_]*/g, alias)
-            : alias(attribute)
+        const removePath = (attribute: string) => parseRemovePath(attribute)
+            .map(({ attribute, indexes }) => alias(attribute) + indexes.replace(/\[0+(?=\d)/g, '['))
+            .join('.')
 
         for (const [entries, action] of [
             [Object.entries(options.setValues || {}), UpdateExpressionType.SET],
             [Object.entries(options.addValues || {}), UpdateExpressionType.ADD]
         ] as const) {
             for (const [attribute, value] of entries) {
-                if (attributes.has(attribute)) throw new Error(`Attribute '${attribute}' appears in both SET and ADD.`)
-                attributes.add(attribute)
+                const name = value === undefined && documentPath.test(attribute) ? removePath(attribute) : alias(attribute)
+                if (paths.has(name)) throw new Error(`Attribute '${attribute}' appears in both SET and ADD.`)
+                paths.add(name)
 
                 if (value === undefined) {
-                    remove.push(removePath(attribute))
+                    remove.push(name)
                     continue
                 }
 
-                const name = alias(attribute)
                 const placeholder = `:${name.slice(1)}`
                 if (value instanceof IfNotExists) {
                     if (action !== UpdateExpressionType.SET) throw new Error('ifNotExists can only be used in setValues.')
@@ -99,9 +104,10 @@ export class UpdateExpressionOptions {
         }
 
         for (const attribute of options.remove ?? []) {
-            if (attributes.has(attribute)) throw new Error(`Attribute '${attribute}' appears in more than one update action.`)
-            attributes.add(attribute)
-            remove.push(parseRemovePath(attribute).map(segment => alias(segment.attribute) + segment.indexes).join('.'))
+            const path = removePath(attribute)
+            if (paths.has(path)) throw new Error(`Attribute '${attribute}' appears in more than one update action.`)
+            paths.add(path)
+            remove.push(path)
         }
 
         const clauses: string[] = []
