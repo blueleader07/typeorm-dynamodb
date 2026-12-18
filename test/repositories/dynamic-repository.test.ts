@@ -548,10 +548,11 @@ describe('dynamic-repository', () => {
             Key: {
                 id: '111-222-333'
             },
-            UpdateExpression: 'SET #adjustmentStatus = :adjustmentStatus, #adjustmentGroupId = :adjustmentGroupId, #adjustmentGroupId_adjustmentStatus = :adjustmentGroupId_adjustmentStatus, #id_adjustmentStatus = :id_adjustmentStatus REMOVE error',
+            UpdateExpression: 'SET #adjustmentStatus = :adjustmentStatus, #adjustmentGroupId = :adjustmentGroupId, #adjustmentGroupId_adjustmentStatus = :adjustmentGroupId_adjustmentStatus, #id_adjustmentStatus = :id_adjustmentStatus REMOVE #error',
             ExpressionAttributeNames: {
                 '#adjustmentStatus': 'adjustmentStatus',
                 '#adjustmentGroupId': 'adjustmentGroupId',
+                '#error': 'error',
                 '#adjustmentGroupId_adjustmentStatus': 'adjustmentGroupId#adjustmentStatus',
                 '#id_adjustmentStatus': 'id#adjustmentStatus'
             },

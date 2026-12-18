@@ -1,5 +1,5 @@
 import expect from 'expect'
-import { BeginsWith, FindOptions, UpdateExpressionOptions, isConditionalCheckFailed, paramHelper } from '../../src'
+import { BeginsWith, FindOptions, UpdateExpressionOptions, ifNotExists, isConditionalCheckFailed, paramHelper } from '../../src'
 import { IndexMetadata } from 'typeorm/metadata/IndexMetadata.js'
 
 const MACHINE_ID = '9117e83c-6e58-424b-9650-6027c8b67386'
@@ -199,6 +199,57 @@ describe('param-helper', () => {
         options.condition = { expression: '#status = :status', names: { '#status': 'status' }, values: { ':status': 'queued' } }
 
         expect(() => paramHelper.update('local-jobs', options)).toThrow('condition name placeholder #status')
+    })
+
+    it('combines ifNotExists fallbacks with SET, ADD, and a condition using distinct safe aliases', () => {
+        const options = {
+            where: { id: 'account-1' },
+            setValues: {
+                status: ifNotExists('active'),
+                'credit-limit': ifNotExists(0),
+                credit_limit: ifNotExists(false),
+                updatedAt: '2026-12-18'
+            },
+            addValues: { count: 1 },
+            condition: { expression: '#owner = :owner', names: { '#owner': 'owner' }, values: { ':owner': 'team' } }
+        }
+        const params = paramHelper.update('accounts', options)
+
+        expect(params).toEqual({
+            TableName: 'accounts',
+            Key: { id: 'account-1' },
+            UpdateExpression: 'SET #status = if_not_exists(#status, :status), #credit_limit = if_not_exists(#credit_limit, :credit_limit), #credit_limit_2 = if_not_exists(#credit_limit_2, :credit_limit_2), #updatedAt = :updatedAt ADD #count :count',
+            ConditionExpression: '#owner = :owner',
+            ExpressionAttributeNames: {
+                '#status': 'status', '#credit_limit': 'credit-limit', '#credit_limit_2': 'credit_limit',
+                '#updatedAt': 'updatedAt', '#count': 'count', '#owner': 'owner'
+            },
+            ExpressionAttributeValues: {
+                ':status': 'active', ':credit_limit': 0, ':credit_limit_2': false,
+                ':updatedAt': '2026-12-18', ':count': 1, ':owner': 'team'
+            }
+        })
+        expect(options.addValues).toEqual({ count: 1 })
+        expect(paramHelper.update('accounts', options)).toEqual(params)
+    })
+
+    it('rejects missing fallbacks, ifNotExists in ADD, and overlapping update actions', () => {
+        expect(() => ifNotExists(undefined)).toThrow('requires a fallback value')
+        expect(() => paramHelper.update('accounts', {
+            where: { id: 'one' }, addValues: { count: ifNotExists(0) }
+        })).toThrow('ifNotExists can only be used in setValues')
+        expect(() => paramHelper.update('accounts', {
+            where: { id: 'one' }, addValues: { count: 1 }, setValues: { count: ifNotExists(0) }
+        })).toThrow("Attribute 'count' appears in both SET and ADD")
+    })
+
+    it('preserves remove paths and aliases special names without sending unused values', () => {
+        expect(paramHelper.update('accounts', {
+            where: { id: 'one' }, setValues: { 'old-status': undefined, 'details[0].source': undefined }
+        })).toEqual({
+            TableName: 'accounts', Key: { id: 'one' }, UpdateExpression: 'REMOVE #old_status, #details[0].#source',
+            ExpressionAttributeNames: { '#old_status': 'old-status', '#details': 'details', '#source': 'source' }
+        })
     })
 
     it('update rejects condition value placeholders that collide with the update', async (): Promise<any> => {

@@ -1,7 +1,7 @@
 import { marshall } from '@aws-sdk/util-dynamodb'
 import sinon from 'sinon'
 import { Column, Entity, PrimaryColumn } from 'typeorm'
-import { DynamoClient, getRepository, open, YesNoIndicatorTransformer } from '../../src'
+import { DynamoClient, getRepository, ifNotExists, open, YesNoIndicatorTransformer } from '../../src'
 
 @Entity('transformer_items')
 class TransformerItem {
@@ -19,6 +19,21 @@ describe('repository column transformers', () => {
 
     afterEach(() => {
         sinon.restore()
+    })
+
+    it('applies the column transformer to the fallback without changing the expression', async () => {
+        const update = sinon.stub(DynamoClient.prototype, 'update').resolves({ $metadata: {} })
+        const enabled = ifNotExists(false)
+        await getRepository(TransformerItem).updateExpression({ where: { id: 'one' }, setValues: { enabled } })
+
+        expect(update.firstCall.args[0]).toEqual({
+            TableName: 'transformer_items',
+            Key: { id: 'one' },
+            UpdateExpression: 'SET #enabled = if_not_exists(#enabled, :enabled)',
+            ExpressionAttributeNames: { '#enabled': 'enabled' },
+            ExpressionAttributeValues: { ':enabled': 'N' }
+        })
+        expect(enabled.fallback).toBe(false)
     })
 
     it('hydrates single entity reads and preserves missing items', async () => {

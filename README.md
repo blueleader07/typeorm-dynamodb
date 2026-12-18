@@ -230,6 +230,27 @@ try {
 }
 ```
 
+### Initialize missing attributes
+
+Use `ifNotExists()` in `setValues` to supply a default for an absent attribute. DynamoDB preserves existing values, including `0`, `false`, and `null`. You can combine defaults, ordinary assignments, increments, and a condition in one update.
+
+```typescript
+import { getRepository, ifNotExists } from 'typeorm-dynamodb'
+
+await getRepository(Account).updateExpression({
+    where: { id: accountId },
+    setValues: {
+        status: ifNotExists('active'),
+        creditLimit: ifNotExists(0),
+        suspended: ifNotExists(false),
+        updatedAt: new Date().toISOString()
+    },
+    addValues: { updateCount: 1 }
+})
+```
+
+Column transformers apply to the fallback value. Use this helper on individual attributes that are neither primary keys nor source columns for a derived composite index key.
+
 ### Transaction Limitations
 
 DynamoDB transactions have the following limitations:

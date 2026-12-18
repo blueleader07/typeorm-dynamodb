@@ -3,6 +3,7 @@ import { ColumnMetadata } from 'typeorm/metadata/ColumnMetadata'
 import { DynamoDriver } from '../DynamoDriver'
 import { v4 } from 'uuid'
 import { PlatformTools } from 'typeorm/platform/PlatformTools'
+import { IfNotExists } from '../models/IfNotExists'
 
 export const buildPartitionKey = (columns: ColumnMetadata[]) => {
     return columns
@@ -12,62 +13,29 @@ export const buildPartitionKey = (columns: ColumnMetadata[]) => {
         .join('#')
 }
 
-const partitionKeyColumns = (columns: ColumnMetadata[], doc: ObjectLiteral, allowPartialUpdates?: boolean) => {
-    if (columns.length > 1) {
-        const partitionKey = buildPartitionKey(columns)
-        const partitionColumns = partitionKey.split('#')
-        if (allowPartialUpdates) {
-            if (hasValue(doc, partitionColumns)) {
-                doc[partitionKey] = columns.map((column) => {
-                    const value = doc[column.propertyName]
-                    if (value === undefined) {
-                        throw new Error(`value not provided for indexed column: ${column.propertyName}`)
-                    }
-                    return value
-                }).join('#')
-            }
-        } else {
-            doc[partitionKey] = columns.map((column) => {
-                const value = doc[column.propertyName]
-                if (value === undefined) {
-                    throw new Error(`value not provided for indexed column: ${column.propertyName}`)
-                }
-                return value
-            }).join('#')
-        }
+const populateCompositeKey = (columns: string[], doc: ObjectLiteral, changed: ObjectLiteral | undefined, required: boolean) => {
+    if (columns.length < 2 || (changed && !columns.some(column => changed[column] !== undefined))) return
+
+    const conditional = columns.find(column => doc[column] instanceof IfNotExists)
+    if (conditional !== undefined) {
+        throw new Error(`ifNotExists cannot update composite index component '${conditional}'.`)
     }
+    doc[columns.join('#')] = columns.map(column => {
+        const value = doc[column]
+        if (required && value === undefined) {
+            throw new Error(`value not provided for indexed column: ${column}`)
+        }
+        return value
+    }).join('#')
 }
 
-const hasValue = (doc: ObjectLiteral, columns: string[]) => {
-    if (columns && columns.length > 0) {
-        for (const column of columns) {
-            if (doc[column] !== undefined) {
-                return true
-            }
-        }
-    }
-}
-
-const sortKeyColumns = (sortKey: string, doc: ObjectLiteral) => {
-    const columns = sortKey.split('#')
-    if (columns.length > 1) {
-        if (hasValue(doc, columns)) {
-            doc[sortKey] = columns
-                .map((column) => {
-                    return doc[column]
-                })
-                .join('#')
-        }
-    }
-}
-
-export const indexedColumns = (metadata: EntityMetadata, doc: any, allowPartialUpdate?: boolean) => {
+export const indexedColumns = (metadata: EntityMetadata, doc: ObjectLiteral, allowPartialUpdate?: boolean, changed = doc) => {
     const indices = metadata.indices || []
     for (let i = 0; i < indices.length; i += 1) {
         const index = indices[i]
         const columns = index.columns || []
-        partitionKeyColumns(columns, doc, allowPartialUpdate)
-        sortKeyColumns(index.where || '', doc)
+        populateCompositeKey(columns.map(column => column.propertyName), doc, allowPartialUpdate ? changed : undefined, true)
+        populateCompositeKey((index.where || '').split('#'), doc, changed, false)
     }
 }
 
