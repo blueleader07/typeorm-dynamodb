@@ -1,6 +1,14 @@
 import { IfNotExists } from './IfNotExists'
+import { WriteCondition } from './WriteCondition'
 
 const documentPath = /^[a-zA-Z_][a-zA-Z0-9_]*(?:\[\d+\])*(?:\.[a-zA-Z_][a-zA-Z0-9_]*(?:\[\d+\])*)*$/
+const pathSegment = /^([^[\]]+)((?:\[\d+\])*)$/
+
+export const parseRemovePath = (path: string) => path.split('.').map(segment => {
+    const match = pathSegment.exec(segment)
+    if (!match || !match[1].trim()) throw new Error('Invalid REMOVE attribute path: ' + path)
+    return { attribute: match[1], indexes: match[2] }
+})
 
 export enum UpdateExpressionType {
     ADD = 'ADD',
@@ -13,17 +21,14 @@ export enum UpdateExpressionType {
  * Optional ConditionExpression applied to an update. Reference attributes as `#name`
  * and values as `:name`; `names` and `values` must not reuse the update's own placeholders.
  */
-export interface UpdateCondition {
-    expression: string
-    names?: Record<string, string>
-    values?: Record<string, unknown>
-}
+export { WriteCondition as UpdateCondition } from './WriteCondition'
 
 export class UpdateExpressionOptions {
     addValues?: any
     setValues?: any
+    remove?: readonly string[]
     where: any
-    condition?: UpdateCondition
+    condition?: WriteCondition
 
     static toAttributeNames (options: UpdateExpressionOptions) {
         return this.build(options).ExpressionAttributeNames
@@ -54,31 +59,37 @@ export class UpdateExpressionOptions {
         const set: string[] = []
         const add: string[] = []
         const remove: string[] = []
-        const attributes = new Set<string>()
+        const paths = new Set<string>()
+        const aliases = new Map<string, string>()
         const alias = (attribute: string) => {
+            const existing = aliases.get(attribute)
+            if (existing !== undefined) return existing
             const prefix = attribute.replace(/[^a-zA-Z0-9_]/g, '_') || 'attribute'
             let token = prefix
             for (let suffix = 2; `#${token}` in names; suffix++) token = `${prefix}_${suffix}`
-            names[`#${token}`] = attribute
-            return `#${token}`
+            const name = `#${token}`
+            names[name] = attribute
+            aliases.set(attribute, name)
+            return name
         }
+        const removePath = (attribute: string) => parseRemovePath(attribute)
+            .map(({ attribute, indexes }) => alias(attribute) + indexes.replace(/\[0+(?=\d)/g, '['))
+            .join('.')
 
         for (const [entries, action] of [
             [Object.entries(options.setValues || {}), UpdateExpressionType.SET],
             [Object.entries(options.addValues || {}), UpdateExpressionType.ADD]
         ] as const) {
             for (const [attribute, value] of entries) {
-                if (attributes.has(attribute)) throw new Error(`Attribute '${attribute}' appears in both SET and ADD.`)
-                attributes.add(attribute)
+                const name = value === undefined && documentPath.test(attribute) ? removePath(attribute) : alias(attribute)
+                if (paths.has(name)) throw new Error(`Attribute '${attribute}' appears in both SET and ADD.`)
+                paths.add(name)
 
                 if (value === undefined) {
-                    remove.push(documentPath.test(attribute)
-                        ? attribute.replace(/[a-zA-Z_][a-zA-Z0-9_]*/g, alias)
-                        : alias(attribute))
+                    remove.push(name)
                     continue
                 }
 
-                const name = alias(attribute)
                 const placeholder = `:${name.slice(1)}`
                 if (value instanceof IfNotExists) {
                     if (action !== UpdateExpressionType.SET) throw new Error('ifNotExists can only be used in setValues.')
@@ -90,6 +101,13 @@ export class UpdateExpressionOptions {
                     else add.push(`${name} ${placeholder}`)
                 }
             }
+        }
+
+        for (const attribute of options.remove ?? []) {
+            const path = removePath(attribute)
+            if (paths.has(path)) throw new Error(`Attribute '${attribute}' appears in more than one update action.`)
+            paths.add(path)
+            remove.push(path)
         }
 
         const clauses: string[] = []

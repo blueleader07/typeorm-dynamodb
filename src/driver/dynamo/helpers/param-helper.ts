@@ -1,4 +1,5 @@
 import { UpdateExpressionOptions } from '../models/UpdateExpressionOptions'
+import { conditionParams } from './condition-params'
 import { FindOptions } from '../models/FindOptions'
 import { buildPartitionKey } from './DynamoGlobalSecondaryIndexHelper'
 import { IndexMetadata } from 'typeorm/metadata/IndexMetadata'
@@ -59,6 +60,7 @@ export interface UpdateExpressionParams {
     ExpressionAttributeNames: any
     ExpressionAttributeValues?: Record<string, unknown>
     ConditionExpression?: string
+    ReturnValuesOnConditionCheckFailure?: 'ALL_OLD' | 'NONE'
 }
 
 export const paramHelper = {
@@ -98,9 +100,10 @@ export const paramHelper = {
             ...UpdateExpressionOptions.build(options)
         }
         if (options.condition) {
-            params.ConditionExpression = options.condition.expression
-            params.ExpressionAttributeNames = mergePlaceholders(params.ExpressionAttributeNames, options.condition.names, 'name')
-            params.ExpressionAttributeValues = mergePlaceholders(params.ExpressionAttributeValues ?? {}, options.condition.values, 'value')
+            const { ExpressionAttributeNames, ExpressionAttributeValues, ...condition } = conditionParams(options.condition)
+            Object.assign(params, condition)
+            params.ExpressionAttributeNames = mergePlaceholders(params.ExpressionAttributeNames, ExpressionAttributeNames, 'name')
+            params.ExpressionAttributeValues = mergePlaceholders(params.ExpressionAttributeValues ?? {}, ExpressionAttributeValues, 'value')
         }
         if (!Object.keys(params.ExpressionAttributeValues ?? {}).length) {
             delete params.ExpressionAttributeValues

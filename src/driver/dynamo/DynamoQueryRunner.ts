@@ -25,6 +25,10 @@ import { UpdateExpressionParams } from './helpers/param-helper'
 import { BatchWriteCommandInput } from '@aws-sdk/lib-dynamodb'
 import { setTimeout } from 'node:timers/promises'
 import { snapshotDynamoValue } from './helpers/snapshot-dynamo-value'
+import { WriteCondition } from './models/WriteCondition'
+import { conditionParams } from './helpers/condition-params'
+
+type ConditionParams = ReturnType<typeof conditionParams>
 
 // Transaction operation types
 interface TransactionOperation {
@@ -37,9 +41,7 @@ interface TransactionPutOperation extends TransactionOperation {
     params: {
         TableName: string
         Item: ObjectLiteral
-        ConditionExpression?: string
-        ExpressionAttributeNames?: Record<string, string>
-    }
+    } & Partial<ConditionParams>
 }
 
 interface TransactionDeleteOperation extends TransactionOperation {
@@ -47,23 +49,20 @@ interface TransactionDeleteOperation extends TransactionOperation {
     params: {
         TableName: string
         Key: ObjectLiteral
-        ConditionExpression?: string
-    }
+    } & Partial<ConditionParams>
 }
 
 interface TransactionUpdateOperation extends TransactionOperation {
     type: 'update'
-    key: ObjectLiteral
     params: UpdateExpressionParams
 }
 
 interface TransactionConditionCheckOperation extends TransactionOperation {
     type: 'conditionCheck'
     params: {
-        TableName: string,
-        Key: ObjectLiteral,
-        ConditionExpression?: string
-    }
+        TableName: string
+        Key: ObjectLiteral
+    } & ConditionParams
 }
 
 type TransactionOperationUnion = TransactionPutOperation | TransactionDeleteOperation | TransactionUpdateOperation | TransactionConditionCheckOperation
@@ -265,25 +264,19 @@ export class DynamoQueryRunner implements QueryRunner {
     /**
      * Delete a document on DynamoDB.
      */
-    async deleteOne (tableName: string, key: ObjectLiteral): Promise<void> {
+    async deleteOne (tableName: string, key: ObjectLiteral, condition?: WriteCondition): Promise<void> {
         this.ensureAvailable()
+        const params = { TableName: tableName, Key: key, ...(condition && conditionParams(condition)) }
         if (this.isTransactionActive) {
             // Add to transaction buffer
             this.bufferWrite({
                 type: 'delete',
-                params: {
-                    TableName: tableName,
-                    Key: key
-                }
-            } as TransactionDeleteOperation)
+                params
+            })
             return
         }
 
         // Execute immediately if no transaction
-        const params = {
-            TableName: tableName,
-            Key: key
-        }
         await getDocumentClient().delete(params)
     }
 
@@ -332,16 +325,16 @@ export class DynamoQueryRunner implements QueryRunner {
     async putOne (
         tableName: string,
         doc: ObjectLiteral,
-        partitionKeyIfAbsent?: string
+        condition?: WriteCondition | string
     ): Promise<ObjectLiteral> {
         this.ensureAvailable()
+        const check = typeof condition === 'string'
+            ? { expression: 'attribute_not_exists(#partitionKey)', names: { '#partitionKey': condition } }
+            : condition
         const params: TransactionPutOperation['params'] = {
             TableName: tableName,
-            Item: doc
-        }
-        if (partitionKeyIfAbsent !== undefined) {
-            params.ConditionExpression = 'attribute_not_exists(#partitionKey)'
-            params.ExpressionAttributeNames = { '#partitionKey': partitionKeyIfAbsent }
+            Item: doc,
+            ...(check && conditionParams(check))
         }
 
         if (this.isTransactionActive) {
@@ -368,10 +361,19 @@ export class DynamoQueryRunner implements QueryRunner {
             this.bufferWrite({
                 type: 'update',
                 params
-            } as TransactionUpdateOperation)
+            })
             return
         }
         return getDocumentClient().update(params)
+    }
+
+    async conditionCheck (tableName: string, key: ObjectLiteral, condition: WriteCondition): Promise<void> {
+        this.ensureAvailable()
+        if (!this.isTransactionActive) throw new TypeORMError('ConditionCheck requires an active repository transaction.')
+        this.bufferWrite({
+            type: 'conditionCheck',
+            params: { TableName: tableName, Key: key, ...conditionParams(condition) }
+        })
     }
 
     private bufferWrite (operation: TransactionOperationUnion) {

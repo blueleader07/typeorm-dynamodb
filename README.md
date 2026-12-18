@@ -207,6 +207,31 @@ try {
 
 In a transaction, handle the condition failure when committing the transaction.
 
+### Conditional replacements, deletes, and checks
+
+Use the same `condition` shape on `putOne()`, `deleteOne()`, and `updateExpression()`. `putOne()` replaces the whole item when the condition matches. `deleteOne()` deletes the item only when the condition matches. Without an active transaction, DynamoDB evaluates the condition as part of the single write.
+
+Use `conditionCheck(key, condition)` on a transaction-bound repository to check a separate item without writing it. DynamoDB evaluates every condition at commit. A failed condition cancels the entire transaction. Use the condition on the write itself when checking an item you are also writing, because DynamoDB allows one action per item per transaction.
+
+```typescript
+import { DynamoEntityManager, getConnection, WriteCondition } from 'typeorm-dynamodb'
+
+const atRevision = (revision: number): WriteCondition => ({
+    expression: '#revision = :expected',
+    names: { '#revision': 'revision' },
+    values: { ':expected': revision },
+    returnValuesOnConditionCheckFailure: 'ALL_OLD'
+})
+
+await getConnection().transaction(async (manager: DynamoEntityManager) => {
+    await manager.getRepository(Workflow).conditionCheck({ id: workflowId }, atRevision(workflowRevision))
+    await manager.getRepository(Job).putOne(replacementJob, { condition: atRevision(jobRevision) })
+    await manager.getRepository(Lease).deleteOne({ id: leaseId }, { condition: atRevision(leaseRevision) })
+})
+```
+
+Condition placeholders use persisted DynamoDB values. Repository mapping still applies to the item or key. DynamoDB errors propagate with their ordered cancellation reasons. Set `returnValuesOnConditionCheckFailure` to `ALL_OLD` when the failed condition should return the existing item.
+
 ### Conditional Updates
 
 Add a `condition` to apply a DynamoDB `ConditionExpression` to an update. Use placeholders that differ from the update's own `#field`/`:field` names:
@@ -251,6 +276,19 @@ await getRepository(Account).updateExpression({
 
 Column transformers apply to the fallback value. Use this helper on individual attributes that are neither primary keys nor source columns for a derived composite index key.
 An explicit `undefined` in `setValues` or `addValues` cannot remove a composite index component because the derived key would become stale.
+
+### Remove attributes in an update
+
+Pass `remove` with attribute names or document paths to emit a `REMOVE` clause. For example, `metadata[1].lease-owner` removes `lease-owner` from the second list item. REMOVE can run alongside assignments, increments, and a condition in one update, including at transaction commit. Primary keys and source attributes for a derived composite index key cannot be removed this way.
+
+```typescript
+await getRepository(Job).updateExpression({
+    where: { id: 'job-1' },
+    setValues: { status: 'dispatched' },
+    addValues: { attempts: 1 },
+    remove: ['leaseOwner', 'leaseUntil']
+})
+```
 
 ### Transaction Limitations
 

@@ -15,8 +15,9 @@ import { DeleteResult } from 'typeorm/query-builder/result/DeleteResult'
 import { TypeORMError } from 'typeorm/error/TypeORMError'
 import { DynamoQueryRunner } from '../DynamoQueryRunner'
 import { DynamoDriver } from '../DynamoDriver'
-import { UpdateExpressionOptions } from '../models/UpdateExpressionOptions'
+import { parseRemovePath, UpdateExpressionOptions } from '../models/UpdateExpressionOptions'
 import { IfNotExists, ifNotExists } from '../models/IfNotExists'
+import { ConditionalWriteOptions, WriteCondition } from '../models/WriteCondition'
 import { paramHelper } from '../helpers/param-helper'
 import {
     indexedColumns,
@@ -102,16 +103,19 @@ export class DynamoEntityManager extends EntityManager {
         const assignments = this.serializeValues(metadata, options.setValues)
         const addValues = this.serializeValues(metadata, options.addValues)
         const setValues = assignments && { ...assignments, ...where }
-        // Undefined entries in either clause generate REMOVE actions.
-        const addRemovals = Object.entries(addValues ?? {}).filter(([, value]) => value === undefined)
+        // Include both explicit paths and undefined entries in ADD when validating index sources.
+        const removals = Object.entries(addValues ?? {}).filter(([, value]) => value === undefined)
+        const explicitRemovalRoots = (options.remove ?? []).map(path => parseRemovePath(path)[0].attribute)
+        for (const root of explicitRemovalRoots) removals.push([root, undefined])
         for (const primaryColumn of metadata.primaryColumns) {
             const key = primaryColumn.propertyName
             if (assignments?.[key] instanceof IfNotExists) {
                 throw new Error(`ifNotExists cannot update primary key '${key}'.`)
             }
+            if (explicitRemovalRoots.includes(key)) throw new TypeORMError(`Cannot remove primary key '${key}'.`)
         }
-        if (setValues || addRemovals.length) {
-            const changes = { ...assignments, ...Object.fromEntries(addRemovals) }
+        if (setValues || removals.length) {
+            const changes = { ...assignments, ...Object.fromEntries(removals) }
             indexedColumns(metadata, setValues ?? {}, true, changes)
         }
         if (setValues) {
@@ -423,10 +427,20 @@ export class DynamoEntityManager extends EntityManager {
      */
     deleteOne<Entity> (
         entityClassOrName: EntityTarget<Entity>,
-        key: ObjectLiteral
+        key: ObjectLiteral,
+        options?: ConditionalWriteOptions
     ): Promise<void> {
         const metadata = this.connection.getMetadata(entityClassOrName)
-        return this.dynamodbQueryRunner.deleteOne(metadata.tablePath, this.serializeValues(metadata, key))
+        return this.dynamodbQueryRunner.deleteOne(metadata.tablePath, this.serializeValues(metadata, key), options?.condition)
+    }
+
+    conditionCheck<Entity> (
+        entityClassOrName: EntityTarget<Entity>,
+        key: ObjectLiteral,
+        condition: WriteCondition
+    ): Promise<void> {
+        const metadata = this.connection.getMetadata(entityClassOrName)
+        return this.dynamodbQueryRunner.conditionCheck(metadata.tablePath, this.serializeValues(metadata, key), condition)
     }
 
     /**
@@ -446,11 +460,12 @@ export class DynamoEntityManager extends EntityManager {
     async putOne<Entity> (
         entityClassOrName: EntityTarget<Entity>,
         doc: ObjectLiteral,
-        options?: { ifAbsent?: boolean }
+        options?: ConditionalWriteOptions & { ifAbsent?: boolean }
     ): Promise<ObjectLiteral> {
         const metadata = this.connection.getMetadata(entityClassOrName)
-        const partitionKey = options?.ifAbsent ? metadata.primaryColumns[0].propertyName : undefined
-        await this.dynamodbQueryRunner.putOne(metadata.tablePath, this.serializeItem(metadata, doc), partitionKey)
+        if (options?.ifAbsent && options.condition) throw new TypeORMError('Use either ifAbsent or a custom condition.')
+        const condition = options?.ifAbsent ? metadata.primaryColumns[0].propertyName : options?.condition
+        await this.dynamodbQueryRunner.putOne(metadata.tablePath, this.serializeItem(metadata, doc), condition)
         return doc
     }
 

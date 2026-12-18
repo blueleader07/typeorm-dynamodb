@@ -16,6 +16,7 @@ import { PagingAndSortingRepository } from './driver/dynamo/repository/PagingAnd
 import { paramHelper } from './driver/dynamo/helpers/param-helper'
 import { FindOptions, BeginsWith } from './driver/dynamo/models/FindOptions'
 import { UpdateExpressionOptions, UpdateCondition } from './driver/dynamo/models/UpdateExpressionOptions'
+import { ConditionalWriteOptions, WriteCondition } from './driver/dynamo/models/WriteCondition'
 import { ifNotExists } from './driver/dynamo/models/IfNotExists'
 import { isConditionalCheckFailed } from './driver/dynamo/helpers/conditional-check'
 import { BatchWriteItem } from './driver/dynamo/models/BatchWriteItem'
@@ -50,6 +51,8 @@ export {
     FindOptions,
     UpdateExpressionOptions,
     UpdateCondition,
+    ConditionalWriteOptions,
+    WriteCondition,
     ifNotExists,
     isConditionalCheckFailed,
     BeginsWith,

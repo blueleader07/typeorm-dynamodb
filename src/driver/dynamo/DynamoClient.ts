@@ -1,10 +1,8 @@
 import { PlatformTools } from 'typeorm/platform/PlatformTools'
 import {
-    PutItemInput,
     ScanInput,
     QueryInput,
     DeleteTableInput,
-    DeleteItemInput,
     BatchGetItemInput,
     ScanCommand,
     QueryCommand,
@@ -26,8 +24,9 @@ import {
     BatchWriteCommand,
     BatchWriteCommandInput,
     DeleteCommand,
+    DeleteCommandInput,
     DynamoDBDocumentClient,
-    PutCommand, UpdateCommand, UpdateCommandInput,
+    PutCommand, PutCommandInput, UpdateCommand, UpdateCommandInput,
     ExecuteStatementCommandInput,
     ExecuteStatementCommand,
     TransactWriteCommand,
@@ -62,7 +61,7 @@ export class DynamoClient {
         return dynamoDBDocumentClient
     }
 
-    put (params: PutItemInput) {
+    put (params: PutCommandInput) {
         if (environmentUtils.isTrue('DEBUG_DYNAMODB')) {
             console.log('dynamodb put', params)
         }
@@ -90,7 +89,7 @@ export class DynamoClient {
         return this.getClient().send(new QueryCommand(params))
     }
 
-    delete (params: DeleteItemInput) {
+    delete (params: DeleteCommandInput) {
         if (environmentUtils.isTrue('DEBUG_DYNAMODB')) {
             console.log('dynamodb delete', params)
         }
