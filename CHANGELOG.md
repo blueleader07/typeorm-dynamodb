@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Repository writes now use the transaction's query runner in `DataSource.transaction()` and `@Transactional()`. Conditional writes can commit atomically with related writes, and transactions use the same column transformers and composite index mapping as ordinary writes. [Issue #130](https://github.com/blueleader07/typeorm-dynamodb/issues/130)
 
 - Buffered writes keep the values supplied when queued, and explicitly bound repositories use the supplied query runner. Query-based batch deletes retry unprocessed requests before advancing.
+- `YesNoIndicatorTransformer` accepts booleans and preserves already-encoded `Y` and `N` values on writes.
 
 ## [4.0.1] - 2026-12-16
 

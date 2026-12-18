@@ -113,6 +113,27 @@ describe('repository transactions', () => {
         ] })
     })
 
+    it.each([
+        [true, 'Y'], ['Y', 'Y'], [false, 'N'], ['N', 'N']
+    ])('stores indicator %p as %s in ordinary and transactional writes', async (indicator, stored) => {
+        const put = sinon.stub(DynamoClient.prototype, 'put').resolves(success)
+        const commit = sinon.stub(DynamoClient.prototype, 'transactWrite').resolves(success)
+        // Older callers may already encode indicator values before handing them to a repository.
+        const item = { ...account, enabled: indicator as unknown as Account['enabled'] }
+        const payload = {
+            TableName: 'transaction_entities',
+            Item: { ...account, enabled: stored, 'tenant#enabled': `team#${stored}` }
+        }
+
+        await getRepository(Account).putOne({ ...item })
+        await getConnection().transaction(async (manager: DynamoEntityManager) => {
+            await manager.getRepository(Account).putOne({ ...item })
+        })
+
+        expect(put.firstCall.args[0]).toEqual(payload)
+        expect(commit.firstCall.args[0]).toEqual({ TransactItems: [{ Put: payload }] })
+    })
+
     it('discards buffered writes when the callback throws', async () => {
         const put = sinon.stub(DynamoClient.prototype, 'put').resolves(success)
         const commit = sinon.stub(DynamoClient.prototype, 'transactWrite').resolves(success)
