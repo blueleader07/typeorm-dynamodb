@@ -1,6 +1,6 @@
 import expect from 'expect'
 import { DummyRepository } from './dummy-repository'
-import { datasourceManager, DynamoClient, getRepository, isConditionalCheckFailed } from '../../src'
+import { datasourceManager, DynamoClient, DynamoEntityManager, getRepository, isConditionalCheckFailed } from '../../src'
 import { Dummy } from '../entities/dummy'
 import sinon from 'sinon'
 import { randomUUID } from 'node:crypto'
@@ -360,7 +360,8 @@ describeFloci('crud-repository floci integration', () => {
         const runner = repository.manager.connection.createQueryRunner()
         await runner.startTransaction()
         try {
-            await repository.putIfAbsent({ ...item, lineItemName: 'duplicate' })
+            const transactional = (runner.manager as DynamoEntityManager).getRepository(Dummy)
+            await transactional.putIfAbsent({ ...item, lineItemName: 'duplicate' })
             const [commit] = await Promise.allSettled([runner.commitTransaction()])
             expect(commit.status === 'rejected' && isConditionalCheckFailed(commit.reason)).toBe(true)
         } finally {

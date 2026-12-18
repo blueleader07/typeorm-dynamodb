@@ -46,7 +46,7 @@ export class DynamoDriver implements Driver {
     schema?: string | undefined
     isReplicated: boolean
     treeSupport: boolean
-    transactionSupport: 'simple' | 'nested' | 'none'
+    readonly transactionSupport = 'simple'
     supportedDataTypes: ColumnType[] = ['string', 'number', 'binary']
 
     supportedUpsertTypes: UpsertType[] = []
@@ -95,8 +95,7 @@ export class DynamoDriver implements Driver {
     maxAliasLength?: number | undefined
 
     /**
-     * DynamoDB does not require to dynamically create query runner each time,
-     * because it does not have a regular connection pool as RDBMS systems have.
+     * Default runner for writes outside a transaction.
      */
     queryRunner?: DynamoQueryRunner
 
@@ -173,7 +172,7 @@ export class DynamoDriver implements Driver {
     }
 
     createQueryRunner (mode: ReplicationMode) {
-        return this.queryRunner!
+        return new DynamoQueryRunner(this.connection, undefined)
     }
 
     /**

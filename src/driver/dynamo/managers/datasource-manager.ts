@@ -41,7 +41,6 @@ import { DynamoClient } from '../DynamoClient'
 import { environmentUtils } from '../utils/environment-utils'
 
 let connection: any = null
-let entityManager: any = null
 
 DriverFactory.prototype.create = (connection: DataSource) => {
     const { type }: any = connection.options
@@ -114,15 +113,13 @@ DriverFactory.prototype.create = (connection: DataSource) => {
 EntityManagerFactory.prototype.create = (connection: DataSource, queryRunner?: QueryRunner): EntityManager => {
     const type: any = connection.driver.options.type
     if (type === 'dynamodb') {
-        entityManager = new DynamoEntityManager(connection)
+        return new DynamoEntityManager(connection, queryRunner)
     } else if (type === 'mongodb') {
-        entityManager = new MongoEntityManager(connection)
+        return new MongoEntityManager(connection)
     } else if (type === 'sqljs') {
-        entityManager = new SqljsEntityManager(connection, queryRunner)
-    } else {
-        entityManager = new EntityManager(connection, queryRunner)
+        return new SqljsEntityManager(connection, queryRunner)
     }
-    return entityManager
+    return new EntityManager(connection, queryRunner)
 }
 PlatformTools.load = function (name) {
     // if name is not absolute or relative, then try to load package from the node_modules of the directory we are currently in
@@ -283,7 +280,7 @@ export const datasourceManager = {
     },
 
     getCustomRepository<T, Entity> (customRepository: { new(a: any, b: any): T ;}, customEntity: ObjectType<Entity>, name?: string): T {
-        return new customRepository(customEntity, connection.createEntityManager())
+        return new customRepository(customEntity, connection.manager)
     },
 
     getRepository<Entity extends ObjectLiteral> (target: EntityTarget<Entity>, name?: string): PagingAndSortingRepository<Entity> {

@@ -28,9 +28,12 @@ import { dynamoBatchHelper } from '../helpers/DynamoBatchHelper'
 import { BatchWriteItem } from '../models/BatchWriteItem'
 import { DataSource } from 'typeorm/data-source'
 import { EntityMetadata } from 'typeorm/metadata/EntityMetadata'
-import { mixin, isEmpty } from '../helpers/DynamoObjectHelper'
+import { ColumnMetadata } from 'typeorm/metadata/ColumnMetadata'
+import { FindOperator, QueryRunner, QueryRunnerProviderAlreadyReleasedError } from 'typeorm'
+import { isEmpty } from '../helpers/DynamoObjectHelper'
 import { getDocumentClient } from '../DynamoClient'
 import { unmarshall } from '@aws-sdk/util-dynamodb'
+import { AttributeValue } from '@aws-sdk/client-dynamodb'
 import { PagingAndSortingRepository } from '../repository/PagingAndSortingRepository'
 
 /**
@@ -51,17 +54,20 @@ const unmarshallAll = (items?: any[]) => {
 }
 
 export class DynamoEntityManager extends EntityManager {
+    declare readonly queryRunner?: DynamoQueryRunner
+
     get dynamodbQueryRunner (): DynamoQueryRunner {
-        return (this.connection.driver as unknown as DynamoDriver)
-            .queryRunner as DynamoQueryRunner
+        const runner = this.queryRunner
+        if (runner?.isReleased) throw new QueryRunnerProviderAlreadyReleasedError()
+        return runner ?? (this.connection.driver as unknown as DynamoDriver).queryRunner!
     }
 
     // -------------------------------------------------------------------------
     // Constructor
     // -------------------------------------------------------------------------
 
-    constructor (connection: DataSource) {
-        super(connection)
+    constructor (connection: DataSource, queryRunner?: QueryRunner) {
+        super(connection, queryRunner)
     }
 
     getRepository<Entity extends ObjectLiteral> (target: EntityTarget<Entity>): PagingAndSortingRepository<Entity> {
@@ -91,13 +97,17 @@ export class DynamoEntityManager extends EntityManager {
         options: UpdateExpressionOptions
     ) {
         const metadata = this.connection.getMetadata(entityClassOrName)
-        const changedValues = mixin(options.setValues || {}, options.where)
-        indexedColumns(metadata, changedValues, true)
-        mixin(options.setValues, changedValues)
-        if (options.setValues && options.setValues.id !== undefined) {
-            delete options.setValues.id
+        const where = this.serializeValues(metadata, options.where)
+        const setValues = options.setValues && { ...this.serializeValues(metadata, options.setValues), ...where }
+        if (setValues) {
+            indexedColumns(metadata, setValues, true)
+            for (const primaryColumn of metadata.primaryColumns) {
+                delete setValues[primaryColumn.propertyName]
+            }
         }
-        const params = paramHelper.update(metadata.tablePath, options)
+        const params = paramHelper.update(metadata.tablePath, {
+            ...options, where, setValues, addValues: this.serializeValues(metadata, options.addValues)
+        })
 
         // Use the query runner's updateOne method to support transactions
         return this.dynamodbQueryRunner.updateOne(params)
@@ -116,14 +126,48 @@ export class DynamoEntityManager extends EntityManager {
         return Object.assign(items, { lastEvaluatedKey: results.LastEvaluatedKey })
     }
 
-    private readPage (metadata: EntityMetadata, options: FindOptions) {
+    private readPage (metadata: EntityMetadata, options: FindOptions, cursor?: Record<string, AttributeValue>) {
         const dbClient = getDocumentClient()
-        const params = paramHelper.find(
-            metadata.tablePath,
-            options,
-            metadata.indices
-        )
+        const params = this.findParams(metadata, options)
+        if (cursor) params.ExclusiveStartKey = cursor
         return isEmpty(options.where) ? dbClient.scan(params) : dbClient.query(params)
+    }
+
+    private findParams (metadata: EntityMetadata, options: FindOptions) {
+        return paramHelper.find(metadata.tablePath, {
+            ...options, where: this.serializeValues(metadata, options.where)
+        }, metadata.indices)
+    }
+
+    private serializeValue (column: ColumnMetadata, value: unknown): unknown {
+        if (value instanceof FindOperator) {
+            const operand = value.child ?? value.value
+            const serialized = value.multipleParameters && Array.isArray(operand)
+                ? operand.map(part => this.serializeValue(column, part))
+                : this.serializeValue(column, operand)
+            return new FindOperator(value.type, serialized, value.useParameter, value.multipleParameters,
+                value.getSql, value.objectLiteralParameters)
+        }
+        return this.connection.driver.preparePersistentValue(value, column)
+    }
+
+    private serializeValues (metadata: EntityMetadata, values: ObjectLiteral): ObjectLiteral
+    private serializeValues (metadata: EntityMetadata, values: ObjectLiteral | undefined): ObjectLiteral | undefined
+    private serializeValues (metadata: EntityMetadata, values: ObjectLiteral | undefined) {
+        if (!values || typeof values !== 'object') return values
+        const serialized = { ...values }
+        for (const column of metadata.columns) {
+            if (!column.transformer) continue
+            const value = column.getEntityValue(values)
+            if (value === undefined) continue
+            let target = serialized
+            for (const property of column.embeddedMetadata?.parentPropertyNames ?? []) {
+                target[property] = { ...target[property] }
+                target = target[property]
+            }
+            target[column.propertyName] = this.serializeValue(column, value)
+        }
+        return serialized
     }
 
     private hydrateItems (metadata: EntityMetadata, items: ObjectLiteral[]): ObjectLiteral[] {
@@ -153,11 +197,7 @@ export class DynamoEntityManager extends EntityManager {
         }
         const dbClient = getDocumentClient()
         const metadata = this.connection.getMetadata(entityClassOrName)
-        const params = paramHelper.find(
-            metadata.tablePath,
-            options,
-            metadata.indices
-        )
+        const params = this.findParams(metadata, options)
         let remaining = limit
         let items: any[] = []
         let results = isEmpty(options.where)
@@ -231,11 +271,7 @@ export class DynamoEntityManager extends EntityManager {
             findOptions.where = { id }
             findOptions.limit = 1
         }
-        const params = paramHelper.find(
-            metadata.tablePath,
-            findOptions,
-            metadata.indices
-        )
+        const params = this.findParams(metadata, findOptions)
         const results = await dbClient.query(params)
         const items = this.hydrateItems(metadata, unmarshallAll(results.Items))
         return (items[0] as Entity | undefined) ?? null
@@ -253,11 +289,7 @@ export class DynamoEntityManager extends EntityManager {
         const findOptions = new FindOptions()
         findOptions.where = options
         findOptions.limit = 1
-        const params = paramHelper.find(
-            metadata.tablePath,
-            findOptions,
-            metadata.indices
-        )
+        const params = this.findParams(metadata, findOptions)
         const results = await dbClient.query(params)
         const items = this.hydrateItems(metadata, unmarshallAll(results.Items))
         return (items[0] as Entity | undefined) ?? null
@@ -344,17 +376,18 @@ export class DynamoEntityManager extends EntityManager {
         keyMapper?: KeyMapper
     ): Promise<number> {
         const metadata = this.connection.getMetadata(target)
-        const results = await this.readPage(metadata, options || {})
-        // DynamoDB deletes require keys in their persisted representation.
-        const items = unmarshallAll(results.Items)
-        if (items.length > 0) {
-            keyMapper = keyMapper || DEFAULT_KEY_MAPPER
-            const keys: any[] = items.map(keyMapper)
-            await this.deleteMany(metadata.tablePath, keys)
-            const nextCount = await this.deleteQueryBatch(target, options, keyMapper)
-            return items.length + nextCount
+        const runner = this.dynamodbQueryRunner
+        const mapKey = keyMapper || DEFAULT_KEY_MAPPER
+        let count = 0
+        let page = await this.readPage(metadata, options || {})
+        for (;;) {
+            // These items are already in their persisted representation.
+            const keys = unmarshallAll(page.Items).map(mapKey)
+            await runner.deleteMany(metadata.tablePath, keys)
+            count += keys.length
+            if (!page.LastEvaluatedKey) return count
+            page = await this.readPage(metadata, options || {}, page.LastEvaluatedKey)
         }
-        return 0
     }
 
     /**
@@ -365,7 +398,7 @@ export class DynamoEntityManager extends EntityManager {
         keys: QueryDeepPartialEntity<Entity>[]
     ): Promise<void> {
         const metadata = this.connection.getMetadata(entityClassOrName)
-        return this.dynamodbQueryRunner.deleteMany(metadata.tablePath, keys)
+        return this.dynamodbQueryRunner.deleteMany(metadata.tablePath, keys.map(key => this.serializeValues(metadata, key)))
     }
 
     /**
@@ -376,7 +409,7 @@ export class DynamoEntityManager extends EntityManager {
         key: ObjectLiteral
     ): Promise<void> {
         const metadata = this.connection.getMetadata(entityClassOrName)
-        return this.dynamodbQueryRunner.deleteOne(metadata.tablePath, key)
+        return this.dynamodbQueryRunner.deleteOne(metadata.tablePath, this.serializeValues(metadata, key))
     }
 
     /**
@@ -387,25 +420,31 @@ export class DynamoEntityManager extends EntityManager {
         docs: ObjectLiteral[]
     ): Promise<void> {
         const metadata = this.connection.getMetadata(entityClassOrName)
-        docs.forEach((doc: ObjectLiteral) => {
-            indexedColumns(metadata, doc)
-        })
-        return this.dynamodbQueryRunner.putMany(metadata.tablePath, docs)
+        return this.dynamodbQueryRunner.putMany(metadata.tablePath, docs.map(doc => this.serializeItem(metadata, doc)))
     }
 
     /**
      * Put a single document into DynamoDB.
      */
-    putOne<Entity> (
+    async putOne<Entity> (
         entityClassOrName: EntityTarget<Entity>,
         doc: ObjectLiteral,
         options?: { ifAbsent?: boolean }
     ): Promise<ObjectLiteral> {
         const metadata = this.connection.getMetadata(entityClassOrName)
-        indexedColumns(metadata, doc)
-        populateGeneratedColumns(metadata, doc)
         const partitionKey = options?.ifAbsent ? metadata.primaryColumns[0].propertyName : undefined
-        return this.dynamodbQueryRunner.putOne(metadata.tablePath, doc, partitionKey)
+        await this.dynamodbQueryRunner.putOne(metadata.tablePath, this.serializeItem(metadata, doc), partitionKey)
+        return doc
+    }
+
+    private serializeItem (metadata: EntityMetadata, doc: ObjectLiteral): ObjectLiteral {
+        populateGeneratedColumns(metadata, doc)
+        const item = this.serializeValues(metadata, doc)
+        indexedColumns(metadata, item)
+        for (const key of Object.keys(item)) {
+            if (key.includes('#')) doc[key] = item[key]
+        }
+        return item
     }
 
     /**
@@ -423,7 +462,7 @@ export class DynamoEntityManager extends EntityManager {
             const batch = batches[i]
             const requestItems: any = {}
             requestItems[metadata.tablePath] = {
-                Keys: batch
+                Keys: batch.map(key => this.serializeValues(metadata, key))
             }
             const response = await dbClient
                 .batchGet({
@@ -442,19 +481,23 @@ export class DynamoEntityManager extends EntityManager {
         entityClassOrName: EntityTarget<Entity>,
         writes: BatchWriteItem[]
     ) {
-        const dbClient = getDocumentClient()
         const metadata = this.connection.getMetadata(entityClassOrName)
+        const runner = this.dynamodbQueryRunner
+        if (runner.isTransactionActive) {
+            for (const write of writes) {
+                if (write.type === 'PutRequest') await runner.putOne(metadata.tablePath, write.item)
+                else await runner.deleteOne(metadata.tablePath, write.item)
+            }
+            return
+        }
+        const dbClient = getDocumentClient()
         const batches = dynamoBatchHelper.batch(writes, 25)
         for (let i = 0; i < batches.length; i++) {
             const batch = batches[i]
             const requestItems: any = {}
-            requestItems[metadata.tablePath] = batch.map((write: any) => {
-                const request: any = {}
-                request[write.type] = {
-                    Item: write.item
-                }
-                return request
-            })
+            requestItems[metadata.tablePath] = batch.map(write => write.type === 'PutRequest'
+                ? { PutRequest: { Item: write.item } }
+                : { DeleteRequest: { Key: write.item } })
             await dbClient
                 .batchWrite({
                     RequestItems: requestItems
@@ -470,6 +513,9 @@ export class DynamoEntityManager extends EntityManager {
         params?: any[],
         nextToken?: string
     ) {
+        if (this.dynamodbQueryRunner.isTransactionActive) {
+            throw new TypeORMError('PartiQL statements are not supported in a repository transaction.')
+        }
         const dbClient = getDocumentClient()
         return dbClient.executeStatement({
             Statement: statement,
