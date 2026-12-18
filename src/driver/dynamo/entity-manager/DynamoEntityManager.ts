@@ -16,6 +16,7 @@ import { TypeORMError } from 'typeorm/error/TypeORMError'
 import { DynamoQueryRunner } from '../DynamoQueryRunner'
 import { DynamoDriver } from '../DynamoDriver'
 import { UpdateExpressionOptions } from '../models/UpdateExpressionOptions'
+import { IfNotExists, ifNotExists } from '../models/IfNotExists'
 import { paramHelper } from '../helpers/param-helper'
 import {
     indexedColumns,
@@ -100,7 +101,13 @@ export class DynamoEntityManager extends EntityManager {
         const where = this.serializeValues(metadata, options.where)
         const setValues = options.setValues && { ...this.serializeValues(metadata, options.setValues), ...where }
         if (setValues) {
-            indexedColumns(metadata, setValues, true)
+            for (const primaryColumn of metadata.primaryColumns) {
+                const key = primaryColumn.propertyName
+                if (options.setValues[key] instanceof IfNotExists) {
+                    throw new Error(`ifNotExists cannot update primary key '${key}'.`)
+                }
+            }
+            indexedColumns(metadata, setValues, true, options.setValues)
             for (const primaryColumn of metadata.primaryColumns) {
                 delete setValues[primaryColumn.propertyName]
             }
@@ -140,6 +147,9 @@ export class DynamoEntityManager extends EntityManager {
     }
 
     private serializeValue (column: ColumnMetadata, value: unknown): unknown {
+        if (value instanceof IfNotExists) {
+            return ifNotExists(this.connection.driver.preparePersistentValue(value.fallback, column))
+        }
         if (value instanceof FindOperator) {
             const operand = value.child ?? value.value
             const serialized = value.multipleParameters && Array.isArray(operand)

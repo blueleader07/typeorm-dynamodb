@@ -1,14 +1,11 @@
-import { dynamoAttributeHelper } from '../helpers/DynamoAttributeHelper'
-import { mixin } from '../helpers/DynamoObjectHelper'
+import { IfNotExists } from './IfNotExists'
+
+const documentPath = /^[a-zA-Z_][a-zA-Z0-9_]*(?:\[\d+\])*(?:\.[a-zA-Z_][a-zA-Z0-9_]*(?:\[\d+\])*)*$/
 
 export enum UpdateExpressionType {
-     
     ADD = 'ADD',
-     
     DELETE = 'DELETE',
-     
     REMOVE = 'REMOVE',
-     
     SET = 'SET',
 }
 
@@ -29,72 +26,80 @@ export class UpdateExpressionOptions {
     condition?: UpdateCondition
 
     static toAttributeNames (options: UpdateExpressionOptions) {
-        const values = mixin(options.addValues || {}, options.setValues || {})
-        return dynamoAttributeHelper.toAttributeNames(values)
+        return this.build(options).ExpressionAttributeNames
     }
 
     static toExpressionAttributeValues (options: UpdateExpressionOptions) {
-        const optionValues = mixin(
-            options.addValues || {},
-            options.setValues || {}
-        )
-        const keys = Object.keys(optionValues)
-        const values: any = {}
-        for (let i = 0; i < keys.length; i++) {
-            const key = keys[i]
-            const value = optionValues[key]
-            if (value !== undefined) {
-                const attributeName = key.replace(/#/g, '_')
-                values[`:${attributeName}`] = optionValues[key]
-            }
-        }
-        return values
+        return this.build(options).ExpressionAttributeValues
     }
 
     static toUpdateExpression (options: UpdateExpressionOptions) {
-        const setExpression = this._toUpdateExpression(
-            options.setValues,
-            UpdateExpressionType.SET
-        )
-        const addExpression = this._toUpdateExpression(
-            options.addValues,
-            UpdateExpressionType.ADD
-        )
-        return `${setExpression} ${addExpression}`.trim()
+        return this.build(options).UpdateExpression
     }
 
     static _toUpdateExpression (values: any, type: UpdateExpressionType) {
-        if (values) {
-            const commonSeparatedValues = Object.keys(values)
-                .filter((key: string) => {
-                    return values[key] !== undefined
-                })
-                .map((key) => {
-                    const attributeName = key.replace(/#/g, '_')
-                    switch (type) {
-                    case UpdateExpressionType.ADD:
-                        return `#${attributeName} :${attributeName}`
-                    case UpdateExpressionType.SET:
-                        return `#${attributeName} = :${attributeName}`
-                    default:
-                        throw new Error(
-                            `update type is not supported yet: ${type}`
-                        )
-                    }
-                })
-                .join(', ')
-            const commaSeparatedRemoves = Object.keys(values)
-                .filter((key: string) => {
-                    return values[key] === undefined
-                })
-                .map((key) => {
-                    const attributeName = key.replace(/#/g, '_')
-                    return `${attributeName}`
-                })
-                .join(', ')
-            const removeStatement = commaSeparatedRemoves.length > 0 ? ` REMOVE ${commaSeparatedRemoves}` : ''
-            return `${type} ${commonSeparatedValues}${removeStatement}`
+        switch (type) {
+        case UpdateExpressionType.SET:
+            return this.toUpdateExpression({ where: undefined, setValues: values })
+        case UpdateExpressionType.ADD:
+            return this.toUpdateExpression({ where: undefined, addValues: values })
+        default:
+            throw new Error(`update type is not supported yet: ${type}`)
         }
-        return ''
+    }
+
+    static build (options: UpdateExpressionOptions) {
+        const names: Record<string, string> = {}
+        const values: Record<string, unknown> = {}
+        const set: string[] = []
+        const add: string[] = []
+        const remove: string[] = []
+        const attributes = new Set<string>()
+        const alias = (attribute: string) => {
+            const prefix = attribute.replace(/[^a-zA-Z0-9_]/g, '_') || 'attribute'
+            let token = prefix
+            for (let suffix = 2; `#${token}` in names; suffix++) token = `${prefix}_${suffix}`
+            names[`#${token}`] = attribute
+            return `#${token}`
+        }
+
+        for (const [entries, action] of [
+            [Object.entries(options.setValues || {}), UpdateExpressionType.SET],
+            [Object.entries(options.addValues || {}), UpdateExpressionType.ADD]
+        ] as const) {
+            for (const [attribute, value] of entries) {
+                if (attributes.has(attribute)) throw new Error(`Attribute '${attribute}' appears in both SET and ADD.`)
+                attributes.add(attribute)
+
+                if (value === undefined) {
+                    remove.push(documentPath.test(attribute)
+                        ? attribute.replace(/[a-zA-Z_][a-zA-Z0-9_]*/g, alias)
+                        : alias(attribute))
+                    continue
+                }
+
+                const name = alias(attribute)
+                const placeholder = `:${name.slice(1)}`
+                if (value instanceof IfNotExists) {
+                    if (action !== UpdateExpressionType.SET) throw new Error('ifNotExists can only be used in setValues.')
+                    values[placeholder] = value.fallback
+                    set.push(`${name} = if_not_exists(${name}, ${placeholder})`)
+                } else {
+                    values[placeholder] = value
+                    if (action === UpdateExpressionType.SET) set.push(`${name} = ${placeholder}`)
+                    else add.push(`${name} ${placeholder}`)
+                }
+            }
+        }
+
+        const clauses: string[] = []
+        if (set.length) clauses.push(`SET ${set.join(', ')}`)
+        if (remove.length) clauses.push(`REMOVE ${remove.join(', ')}`)
+        if (add.length) clauses.push(`ADD ${add.join(', ')}`)
+        return {
+            UpdateExpression: clauses.join(' '),
+            ExpressionAttributeNames: names,
+            ExpressionAttributeValues: values
+        }
     }
 }

@@ -1,7 +1,6 @@
 import { PlatformTools } from 'typeorm/platform/PlatformTools'
 import {
     PutItemInput,
-    UpdateItemInput,
     ScanInput,
     QueryInput,
     BatchWriteItemInput,
@@ -28,7 +27,7 @@ import {
     BatchWriteCommand,
     DeleteCommand,
     DynamoDBDocumentClient,
-    PutCommand, UpdateCommand,
+    PutCommand, UpdateCommand, UpdateCommandInput,
     ExecuteStatementCommandInput,
     ExecuteStatementCommand,
     TransactWriteCommand,
@@ -70,7 +69,7 @@ export class DynamoClient {
         return this.getClient().send(new PutCommand(params))
     }
 
-    update (params: UpdateItemInput): Promise<any> {
+    update (params: UpdateCommandInput): Promise<any> {
         if (environmentUtils.isTrue('DEBUG_DYNAMODB')) {
             console.log('dynamodb update', params)
         }

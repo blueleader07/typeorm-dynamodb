@@ -57,7 +57,7 @@ export interface UpdateExpressionParams {
     Key: any
     UpdateExpression: string
     ExpressionAttributeNames: any
-    ExpressionAttributeValues: any
+    ExpressionAttributeValues?: Record<string, unknown>
     ConditionExpression?: string
 }
 
@@ -95,19 +95,15 @@ export const paramHelper = {
         const params: UpdateExpressionParams = {
             TableName: tableName,
             Key: options.where,
-            UpdateExpression:
-                UpdateExpressionOptions.toUpdateExpression(options),
-            ExpressionAttributeNames:
-                UpdateExpressionOptions.toAttributeNames(options),
-            ExpressionAttributeValues:
-                UpdateExpressionOptions.toExpressionAttributeValues(
-                    options
-                )
+            ...UpdateExpressionOptions.build(options)
         }
         if (options.condition) {
             params.ConditionExpression = options.condition.expression
             params.ExpressionAttributeNames = mergePlaceholders(params.ExpressionAttributeNames, options.condition.names, 'name')
-            params.ExpressionAttributeValues = mergePlaceholders(params.ExpressionAttributeValues, options.condition.values, 'value')
+            params.ExpressionAttributeValues = mergePlaceholders(params.ExpressionAttributeValues ?? {}, options.condition.values, 'value')
+        }
+        if (!Object.keys(params.ExpressionAttributeValues ?? {}).length) {
+            delete params.ExpressionAttributeValues
         }
         return params
     }

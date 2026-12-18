@@ -1,6 +1,6 @@
 import expect from 'expect'
 import { DummyRepository } from './dummy-repository'
-import { datasourceManager, DynamoClient, DynamoEntityManager, getRepository, isConditionalCheckFailed } from '../../src'
+import { datasourceManager, DynamoClient, DynamoEntityManager, getRepository, ifNotExists, isConditionalCheckFailed } from '../../src'
 import { Dummy } from '../entities/dummy'
 import sinon from 'sinon'
 import { randomUUID } from 'node:crypto'
@@ -279,6 +279,28 @@ describe('crud-repository', () => {
         await repository.putOne({ ...item })
         expect(putStub.secondCall.args[0]).toEqual(params)
     })
+
+    it('rejects ifNotExists on a primary key or a component of a derived index key', async () => {
+        const update = sinon.stub(DynamoClient.prototype, 'update').resolves()
+        await datasourceManager.open({ entities: [Dummy] })
+        const repository = getRepository(Dummy)
+
+        await expect(repository.updateExpression({ where: { id: 'one' }, setValues: { id: ifNotExists('one') } }))
+            .rejects.toThrow("ifNotExists cannot update primary key 'id'")
+        await expect(repository.updateExpression({ where: { id: 'one' }, setValues: { adjustmentStatus: ifNotExists('new') } }))
+            .rejects.toThrow("ifNotExists cannot update composite index component 'adjustmentStatus'")
+        expect(update.called).toBe(false)
+    })
+
+    it.each(['adjustmentStatus', 'lineItemName'])('rejects removing composite index component %s', async field => {
+        const update = sinon.stub(DynamoClient.prototype, 'update').resolves()
+        await datasourceManager.open({ entities: [Dummy] })
+
+        await expect(getRepository(Dummy).updateExpression({
+            where: { id: 'one' }, setValues: { [field]: undefined }
+        })).rejects.toThrow(`Cannot remove composite index component '${field}'`)
+        expect(update.called).toBe(false)
+    })
 })
 
 describeFloci('crud-repository floci integration', () => {
@@ -289,9 +311,8 @@ describeFloci('crud-repository floci integration', () => {
         process.env.AWS_ACCESS_KEY_ID = process.env.AWS_ACCESS_KEY_ID || 'test'
         process.env.AWS_SECRET_ACCESS_KEY = process.env.AWS_SECRET_ACCESS_KEY || 'test'
 
-        await datasourceManager.open({
+        const connection = await datasourceManager.open({
             entities: [Dummy],
-            synchronize: true,
             clientConfig: {
                 endpoint: process.env.DYNAMO_ENDPOINT,
                 region: process.env.AWS_REGION,
@@ -301,6 +322,7 @@ describeFloci('crud-repository floci integration', () => {
                 }
             }
         })
+        await connection.synchronize()
     })
 
     it('executes real query path for findOne', async () => {
@@ -312,6 +334,30 @@ describeFloci('crud-repository floci integration', () => {
 
         expect(item).toBeDefined()
         expect(item?.id).toBe(id)
+    })
+
+    it('initializes missing attributes and preserves existing values while SET and ADD still run', async () => {
+        const id = randomUUID()
+        await seedDummy(id, 'initialization-group', 'pending')
+        const repository = getRepository(Dummy)
+        const condition = { expression: 'attribute_exists(#pk)', names: { '#pk': 'id' } }
+
+        await repository.updateExpression({
+            where: { id }, condition,
+            setValues: { 'display-name': ifNotExists('original'), retries: ifNotExists(0), ready: ifNotExists(false), updatedAt: 'first' },
+            addValues: { attempts: 1 }
+        })
+        await repository.manager.connection.transaction(async manager => {
+            await (manager as DynamoEntityManager).getRepository(Dummy).updateExpression({
+                where: { id }, condition,
+                setValues: { 'display-name': ifNotExists('replacement'), retries: ifNotExists(9), ready: ifNotExists(true), updatedAt: 'second' },
+                addValues: { attempts: 1 }
+            })
+        })
+
+        expect(await repository.findOne(id)).toMatchObject({
+            'display-name': 'original', retries: 0, ready: false, updatedAt: 'second', attempts: 2
+        })
     })
 
     it('preserves the first insert and finds it through a composite index', async () => {

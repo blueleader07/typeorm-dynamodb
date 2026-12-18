@@ -9,9 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [4.0.2]
 
+### Added
+
+- `ifNotExists()` initializes missing attributes through `updateExpression().setValues` and can be combined with ordinary `SET`, `ADD`, and write conditions. [Issue #94](https://github.com/blueleader07/typeorm-dynamodb/issues/94)
+
 ### Fixed
 
-- Repository writes now use the transaction's query runner in `DataSource.transaction()` and `@Transactional()`. Conditional writes can commit atomically with related writes, and transactions use the same column transformers and composite index mapping as ordinary writes. [Issue #130](https://github.com/blueleader07/typeorm-dynamodb/issues/130)
+- Repository writes now use the transaction's query runner in `DataSource.transaction()` and `@Transactional()`. Conditional writes can commit atomically with related writes, and transactions use the same column transformers and composite index mapping as ordinary writes. [PR #131](https://github.com/blueleader07/typeorm-dynamodb/pull/131)
 
 ## [4.0.1] - 2026-12-16
 
