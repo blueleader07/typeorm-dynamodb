@@ -301,6 +301,33 @@ describe('crud-repository', () => {
         })).rejects.toThrow(`Cannot remove composite index component '${field}'`)
         expect(update.called).toBe(false)
     })
+
+    it.each([
+        { field: 'adjustmentStatus', setValues: undefined },
+        { field: 'lineItemName', setValues: { error: 'updated' } }
+    ])('rejects removing composite index component $field through addValues', async ({ field, setValues }) => {
+        const update = sinon.stub(DynamoClient.prototype, 'update').resolves()
+        await datasourceManager.open({ entities: [Dummy] })
+
+        await expect(getRepository(Dummy).updateExpression({
+            where: { id: 'one' }, setValues, addValues: { [field]: undefined }
+        })).rejects.toThrow(`Cannot remove composite index component '${field}'`)
+        expect(update.called).toBe(false)
+    })
+
+    it('still removes an unindexed attribute through addValues while incrementing another', async () => {
+        const update = sinon.stub(DynamoClient.prototype, 'update').resolves()
+        await datasourceManager.open({ entities: [Dummy] })
+
+        await getRepository(Dummy).updateExpression({ where: { id: 'one' }, addValues: { error: undefined, attempts: 1 } })
+
+        expect(update.firstCall.args[0]).toEqual({
+            TableName: 'dummy_t', Key: { id: 'one' },
+            UpdateExpression: 'REMOVE #error ADD #attempts :attempts',
+            ExpressionAttributeNames: { '#error': 'error', '#attempts': 'attempts' },
+            ExpressionAttributeValues: { ':attempts': 1 }
+        })
+    })
 })
 
 describeFloci('crud-repository floci integration', () => {

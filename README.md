@@ -250,7 +250,7 @@ await getRepository(Account).updateExpression({
 ```
 
 Column transformers apply to the fallback value. Use this helper on individual attributes that are neither primary keys nor source columns for a derived composite index key.
-Setting a composite index component to `undefined` is rejected because removing the source attribute would leave the derived key stale.
+An explicit `undefined` in `setValues` or `addValues` cannot remove a composite index component because the derived key would become stale.
 
 ### Transaction Limitations
 

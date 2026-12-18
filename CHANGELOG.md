@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Buffered writes keep the values supplied when queued, and explicitly bound repositories use the supplied query runner. Query-based batch deletes retry unprocessed requests before advancing.
 - `YesNoIndicatorTransformer` accepts booleans and preserves already-encoded `Y` and `N` values on writes.
+- Repository updates reject removals of composite index components through either `setValues` or `addValues`, avoiding stale index entries.
 
 ## [4.0.1] - 2026-12-16
 
