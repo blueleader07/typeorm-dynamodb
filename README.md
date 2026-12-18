@@ -259,7 +259,7 @@ DynamoDB transactions have the following limitations:
 - **Maximum 100 operations** per transaction
 - **Cross-table support** - operations can span multiple tables
 - **Reads see committed data.** Ordinary repository reads inside the callback cannot see writes buffered by that transaction.
-- **PartiQL statements** must run outside a repository transaction.
+- **PartiQL SELECT statements** can run inside a repository transaction and read committed data. Run PartiQL writes outside the transaction or use repository write methods for changes that must commit atomically.
 - **Atomic execution** - all operations succeed or all fail
 
 ### Error Handling

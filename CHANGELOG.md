@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Repository transactions allow read-only PartiQL `SELECT` statements through `executeStatement()`. These queries see committed data while repository writes are buffered.
+
 ## [4.0.2]
 
 ### Added

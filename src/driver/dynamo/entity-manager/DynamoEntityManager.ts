@@ -54,6 +54,9 @@ const unmarshallAll = (items?: any[]) => {
     return (items || []).map(item => unmarshall(item))
 }
 
+// ExecuteStatement accepts a single statement. Classify its leading keyword after whitespace and comments.
+const partiqlSelect = /^\s*(?:(?:--[^\r\n\f\v\u0085\u2028\u2029]*\r?\n|\/\*(?:(?!\/\*|\*\/)[\s\S])*\*\/)\s*)*SELECT\b/i
+
 export class DynamoEntityManager extends EntityManager {
     declare readonly queryRunner?: DynamoQueryRunner
 
@@ -530,8 +533,8 @@ export class DynamoEntityManager extends EntityManager {
         params?: any[],
         nextToken?: string
     ) {
-        if (this.dynamodbQueryRunner.isTransactionActive) {
-            throw new TypeORMError('PartiQL statements are not supported in a repository transaction.')
+        if (this.dynamodbQueryRunner.isTransactionActive && !partiqlSelect.test(statement)) {
+            throw new TypeORMError('Only PartiQL SELECT statements are supported in a repository transaction.')
         }
         const dbClient = getDocumentClient()
         return dbClient.executeStatement({
