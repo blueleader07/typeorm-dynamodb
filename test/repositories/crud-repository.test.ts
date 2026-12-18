@@ -289,9 +289,8 @@ describeFloci('crud-repository floci integration', () => {
         process.env.AWS_ACCESS_KEY_ID = process.env.AWS_ACCESS_KEY_ID || 'test'
         process.env.AWS_SECRET_ACCESS_KEY = process.env.AWS_SECRET_ACCESS_KEY || 'test'
 
-        await datasourceManager.open({
+        const connection = await datasourceManager.open({
             entities: [Dummy],
-            synchronize: true,
             clientConfig: {
                 endpoint: process.env.DYNAMO_ENDPOINT,
                 region: process.env.AWS_REGION,
@@ -301,6 +300,7 @@ describeFloci('crud-repository floci integration', () => {
                 }
             }
         })
+        await connection.synchronize()
     })
 
     it('executes real query path for findOne', async () => {

@@ -22,6 +22,9 @@ import asyncPool from 'tiny-async-pool'
 import { getDocumentClient } from './DynamoClient'
 import { DataSource } from 'typeorm/data-source'
 import { UpdateExpressionParams } from './helpers/param-helper'
+import { BatchWriteCommandInput } from '@aws-sdk/lib-dynamodb'
+import { setTimeout } from 'node:timers/promises'
+import { snapshotDynamoValue } from './helpers/snapshot-dynamo-value'
 
 // Transaction operation types
 interface TransactionOperation {
@@ -73,19 +76,22 @@ class PutManyOptions {
     maxConcurrency: number
 }
 
-const batchDelete = async (tableName: string, batch: any[]) => {
-    const RequestItems: any = {}
-    RequestItems[tableName] = batch.map((Key: any) => {
-        return {
-            DeleteRequest: {
-                Key
-            }
+const MAX_DELETE_RETRIES = 5
+
+const batchDelete = async (tableName: string, batch: ObjectLiteral[]) => {
+    const client = getDocumentClient()
+    let pending: NonNullable<BatchWriteCommandInput['RequestItems']>[string] = batch.map(Key => ({ DeleteRequest: { Key } }))
+
+    for (let attempt = 0; ; attempt++) {
+        const result = await client.batchWrite({ RequestItems: { [tableName]: pending } })
+        pending = result?.UnprocessedItems?.[tableName] ?? []
+        if (pending.length === 0) return
+        if (attempt === MAX_DELETE_RETRIES) {
+            throw new TypeORMError(`Could not complete all batch deletes for '${tableName}' after ${MAX_DELETE_RETRIES} retries (${pending.length} unprocessed).`)
         }
-    })
-    return getDocumentClient()
-        .batchWrite({
-            RequestItems
-        })
+        const delay = 25 * 2 ** attempt
+        await setTimeout(delay * (0.5 + Math.random() * 0.5))
+    }
 }
 
 const batchWrite = async (tableName: string, batch: any[]) => {
@@ -233,7 +239,7 @@ export class DynamoQueryRunner implements QueryRunner {
         if (this.isTransactionActive) {
             // Add all delete operations to transaction buffer
             for (const key of keys) {
-                this.transactionBuffer.push({
+                this.bufferWrite({
                     type: 'delete',
                     params: {
                         TableName: tableName,
@@ -263,7 +269,7 @@ export class DynamoQueryRunner implements QueryRunner {
         this.ensureAvailable()
         if (this.isTransactionActive) {
             // Add to transaction buffer
-            this.transactionBuffer.push({
+            this.bufferWrite({
                 type: 'delete',
                 params: {
                     TableName: tableName,
@@ -297,7 +303,7 @@ export class DynamoQueryRunner implements QueryRunner {
         if (this.isTransactionActive) {
             // Add all put operations to transaction buffer
             for (const doc of docs) {
-                this.transactionBuffer.push({
+                this.bufferWrite({
                     type: 'put',
                     params: {
                         TableName: tableName,
@@ -340,7 +346,7 @@ export class DynamoQueryRunner implements QueryRunner {
 
         if (this.isTransactionActive) {
             // Add to transaction buffer
-            this.transactionBuffer.push({
+            this.bufferWrite({
                 type: 'put',
                 params
             })
@@ -359,13 +365,17 @@ export class DynamoQueryRunner implements QueryRunner {
         this.ensureAvailable()
         if (this.isTransactionActive) {
             // Add to transaction buffer
-            this.transactionBuffer.push({
+            this.bufferWrite({
                 type: 'update',
                 params
             } as TransactionUpdateOperation)
             return
         }
         return getDocumentClient().update(params)
+    }
+
+    private bufferWrite (operation: TransactionOperationUnion) {
+        this.transactionBuffer.push(snapshotDynamoValue(operation))
     }
 
     /**
