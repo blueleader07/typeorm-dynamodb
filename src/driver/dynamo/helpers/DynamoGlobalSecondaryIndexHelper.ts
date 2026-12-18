@@ -13,8 +13,14 @@ export const buildPartitionKey = (columns: ColumnMetadata[]) => {
         .join('#')
 }
 
-const populateCompositeKey = (columns: string[], doc: ObjectLiteral, changed: ObjectLiteral | undefined, required: boolean) => {
-    if (columns.length < 2 || (changed && !columns.some(column => changed[column] !== undefined))) return
+const populateCompositeKey = (columns: string[], doc: ObjectLiteral, update: ObjectLiteral | undefined, required: boolean) => {
+    if (columns.length < 2) return
+    if (update) {
+        const removed = columns.find(column => Object.prototype.hasOwnProperty.call(update, column) && update[column] === undefined)
+        if (removed !== undefined) throw new Error(`Cannot remove composite index component '${removed}'.`)
+    }
+    const changed = update ?? (required ? undefined : doc)
+    if (changed && !columns.some(column => changed[column] !== undefined)) return
 
     const conditional = columns.find(column => doc[column] instanceof IfNotExists)
     if (conditional !== undefined) {
@@ -31,11 +37,12 @@ const populateCompositeKey = (columns: string[], doc: ObjectLiteral, changed: Ob
 
 export const indexedColumns = (metadata: EntityMetadata, doc: ObjectLiteral, allowPartialUpdate?: boolean, changed = doc) => {
     const indices = metadata.indices || []
+    const update = allowPartialUpdate ? changed : undefined
     for (let i = 0; i < indices.length; i += 1) {
         const index = indices[i]
         const columns = index.columns || []
-        populateCompositeKey(columns.map(column => column.propertyName), doc, allowPartialUpdate ? changed : undefined, true)
-        populateCompositeKey((index.where || '').split('#'), doc, changed, false)
+        populateCompositeKey(columns.map(column => column.propertyName), doc, update, true)
+        populateCompositeKey((index.where || '').split('#'), doc, update, false)
     }
 }
 

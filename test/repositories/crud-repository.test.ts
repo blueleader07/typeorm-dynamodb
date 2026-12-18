@@ -291,6 +291,16 @@ describe('crud-repository', () => {
             .rejects.toThrow("ifNotExists cannot update composite index component 'adjustmentStatus'")
         expect(update.called).toBe(false)
     })
+
+    it.each(['adjustmentStatus', 'lineItemName'])('rejects removing composite index component %s', async field => {
+        const update = sinon.stub(DynamoClient.prototype, 'update').resolves()
+        await datasourceManager.open({ entities: [Dummy] })
+
+        await expect(getRepository(Dummy).updateExpression({
+            where: { id: 'one' }, setValues: { [field]: undefined }
+        })).rejects.toThrow(`Cannot remove composite index component '${field}'`)
+        expect(update.called).toBe(false)
+    })
 })
 
 describeFloci('crud-repository floci integration', () => {
