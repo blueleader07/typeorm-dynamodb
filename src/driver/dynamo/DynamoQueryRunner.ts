@@ -11,6 +11,7 @@ import {
     TableIndex,
     TableUnique,
     TypeORMError,
+    QueryRunnerAlreadyReleasedError,
     ReplicationMode,
     TableExclusion,
     TableCheck
@@ -125,16 +126,11 @@ export class DynamoQueryRunner implements QueryRunner {
      */
     manager: DynamoEntityManager
 
-    /**
-     * DynamoDB does not require to dynamically create query runner each time,
-     * because it does not have a regular connection pool as RDBMS systems have.
-     */
+    /** Query runner used by this executor, when present. */
     queryRunner?: DynamoQueryRunner
 
     /**
-     * Indicates if connection for this query runner is released.
-     * Once its released, query runner cannot run queries anymore.
-     * Always false for DynamoDB since DynamoDB has a single query executor instance.
+     * Whether this runner was released. The DynamoDB client is shared.
      */
     isReleased = false
 
@@ -229,6 +225,7 @@ export class DynamoQueryRunner implements QueryRunner {
         keys: ObjectLiteral[],
         options?: DeleteManyOptions
     ): Promise<void> {
+        this.ensureAvailable()
         if (keys.length === 0) {
             return
         }
@@ -263,6 +260,7 @@ export class DynamoQueryRunner implements QueryRunner {
      * Delete a document on DynamoDB.
      */
     async deleteOne (tableName: string, key: ObjectLiteral): Promise<void> {
+        this.ensureAvailable()
         if (this.isTransactionActive) {
             // Add to transaction buffer
             this.transactionBuffer.push({
@@ -291,6 +289,7 @@ export class DynamoQueryRunner implements QueryRunner {
         docs: ObjectLiteral[],
         options?: PutManyOptions
     ): Promise<void> {
+        this.ensureAvailable()
         if (docs.length === 0) {
             return
         }
@@ -329,6 +328,7 @@ export class DynamoQueryRunner implements QueryRunner {
         doc: ObjectLiteral,
         partitionKeyIfAbsent?: string
     ): Promise<ObjectLiteral> {
+        this.ensureAvailable()
         const params: TransactionPutOperation['params'] = {
             TableName: tableName,
             Item: doc
@@ -356,6 +356,7 @@ export class DynamoQueryRunner implements QueryRunner {
      * Updates a single document in DynamoDB.
      */
     async updateOne (params: UpdateExpressionParams): Promise<any> {
+        this.ensureAvailable()
         if (this.isTransactionActive) {
             // Add to transaction buffer
             this.transactionBuffer.push({
@@ -372,17 +373,21 @@ export class DynamoQueryRunner implements QueryRunner {
      */
     async connect (): Promise<any> {}
 
-    /**
-     * For DynamoDB database we don't release connection, because its single connection.
-     */
     async release (): Promise<void> {
-        // releasing connection are not supported by DynamoDB driver, so simply don't do anything here
+        this.transactionBuffer = []
+        this.isTransactionActive = false
+        this.isReleased = true
+    }
+
+    private ensureAvailable () {
+        if (this.isReleased) throw new QueryRunnerAlreadyReleasedError()
     }
 
     /**
      * Starts transaction.
      */
     async startTransaction (): Promise<void> {
+        this.ensureAvailable()
         if (this.isTransactionActive) {
             throw new TypeORMError('Transaction is already active.')
         }

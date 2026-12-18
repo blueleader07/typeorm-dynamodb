@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.2]
+
+### Fixed
+
+- Repository writes now use the transaction's query runner in `DataSource.transaction()` and `@Transactional()`. Conditional writes can commit atomically with related writes, and transactions use the same column transformers and composite index mapping as ordinary writes. [Issue #130](https://github.com/blueleader07/typeorm-dynamodb/issues/130)
+
+## [4.0.1] - 2026-12-16
+
 ### Added
 
 - `repository.putIfAbsent()` atomically creates an item only if its primary key is absent. It uses the usual repository mapping, including composite index keys. Use `isConditionalCheckFailed()` to identify a duplicate. [PR #127](https://github.com/blueleader07/typeorm-dynamodb/pull/127)

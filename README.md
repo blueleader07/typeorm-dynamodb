@@ -148,122 +148,47 @@ saved to the database.  Magic!
 
 This package now supports DynamoDB transactions, allowing you to perform multiple operations atomically across multiple tables. All operations either succeed together or fail together, ensuring data consistency.
 
-## Using Transactional Decorator
-[typeorm-transactional](https://github.com/Aliheym/typeorm-transactional) is automatically initialized.  All you need to do is all the @Transactional() method decorator.
+### Transaction callbacks
 
-- Every service method that needs to be transactional, need to use the `@Transactional()` decorator
-- The decorator can take a `connectionName` as argument (by default it is `default`) to specify [the data source ](#data-sources) to be user
-- The decorator can take an optional `propagation` as argument to define the [propagation behaviour](#transaction-propagation)
-- The decorator can take an optional `isolationLevel` as argument to define the [isolation level](#isolation-levels) (by default it will use your database driver's default isolation level)
+Use `DataSource.transaction()` and get repositories from the callback manager. The driver buffers writes until the callback succeeds and sends them in a single DynamoDB `TransactWriteItems` request. Throwing from the callback discards the buffered writes.
 
 ```typescript
-export class PostService {
-  constructor(readonly repository: PostRepository)
+import { DynamoEntityManager, getConnection, isConditionalCheckFailed } from 'typeorm-dynamodb'
 
-  @Transactional() // Will open a transaction if one doesn't already exist
-  async createPost(id, message): Promise<Post> {
-    const post = this.repository.create({ id, message })
-    return this.repository.save(post)
-  }
+try {
+    await getConnection().transaction(async (manager: DynamoEntityManager) => {
+        await manager.getRepository(UniqueEmail).putIfAbsent({ email: user.email })
+        await manager.getRepository(User).put(user)
+    })
+} catch (error) {
+    if (!isConditionalCheckFailed(error)) throw error
+    // The email is already taken. Neither write was committed.
 }
 ```
 
-### Basic Transaction Usage
+Repository and manager writes apply column `to` transformers before building composite secondary index keys. Use entity values with these methods, and persisted values in raw `batchWrite()` documents and condition expressions. If a composite index was populated from untransformed values, rewrite affected items to regenerate their index keys before querying the index with transformed values.
+
+### Using the `@Transactional()` decorator
+
+Opening the data source initializes [typeorm-transactional](https://github.com/Aliheym/typeorm-transactional) by default. Import `Transactional` from that package. Repositories obtained before the call use the transaction associated with the decorated method.
 
 ```typescript
-import { datasourceManager } from 'typeorm-dynamodb'
-import { User } from '../entities/user'
-import { Order } from '../entities/order'
+import { Transactional } from 'typeorm-transactional'
+import { getRepository } from 'typeorm-dynamodb'
 
-const performTransaction = async () => {
-    const queryRunner = datasourceManager.connection.createQueryRunner()
-    
-    await queryRunner.startTransaction()
-    try {
-        // All these operations will be buffered and executed atomically
-        await queryRunner.putOne('users', { 
-            id: 'user-123', 
-            name: 'Alice', 
-            status: 'active' 
-        })
-        
-        await queryRunner.putOne('orders', { 
-            id: 'order-456', 
-            userId: 'user-123', 
-            total: 100.00,
-            status: 'pending'
-        })
-        
-        await queryRunner.deleteOne('cart', { userId: 'user-123' })
-        
-        // Execute all operations atomically
-        await queryRunner.commitTransaction()
-        console.log('Transaction completed successfully!')
-        
-    } catch (error) {
-        await queryRunner.rollbackTransaction()
-        console.error('Transaction failed:', error)
-        throw error
+export class UserService {
+    private readonly users = getRepository(User)
+    private readonly uniqueEmails = getRepository(UniqueEmail)
+
+    @Transactional()
+    async register (user: User) {
+        await this.uniqueEmails.putIfAbsent({ email: user.email })
+        return this.users.put(user)
     }
 }
 ```
 
-### Transaction with Entity Manager
-
-You can also use transactions with the entity manager methods:
-
-```typescript
-import { getManager } from 'typeorm-dynamodb'
-import { User } from '../entities/user'
-import { Order } from '../entities/order'
-
-const entityManagerTransaction = async () => {
-    const manager = getManager()
-    const queryRunner = manager.connection.createQueryRunner()
-    
-    await queryRunner.startTransaction()
-    try {
-        // Create entities
-        const user = new User()
-        user.id = 'user-123'
-        user.name = 'Bob'
-        user.status = 'active'
-        
-        const order = new Order()
-        order.id = 'order-789'
-        order.userId = 'user-123'
-        order.total = 250.00
-        
-        // These operations use the transaction-aware query runner
-        await manager.put(User, user)
-        await manager.put(Order, order)
-        
-        // Update user status
-        await manager.update(User, {
-            where: { id: 'user-123' },
-            setValues: { lastOrderDate: new Date().toISOString() }
-        })
-        
-        await queryRunner.commitTransaction()
-        console.log('Entity transaction completed!')
-        
-    } catch (error) {
-        await queryRunner.rollbackTransaction()
-        throw error
-    }
-}
-```
-
-### Supported Transaction Operations
-
-The following operations participate in transactions when a transaction is active:
-
-- **`putOne(tableName, item)`** - Insert a single item
-- **`putMany(tableName, items)`** - Insert multiple items
-- **`deleteOne(tableName, key)`** - Delete a single item
-- **`deleteMany(tableName, keys)`** - Delete multiple items
-- **`updateOne(tableName, key, updateExpression, values)`** - Update a single item
-- **Entity Manager operations**: `put()`, `delete()`, `update()`
+For manual transactions, use `getConnection().createQueryRunner()` and obtain repositories from `queryRunner.manager`. Start the transaction before writing and release the runner in `finally` after committing or rolling back.
 
 ### Conditional Inserts
 
@@ -311,14 +236,15 @@ DynamoDB transactions have the following limitations:
 
 - **Maximum 100 operations** per transaction
 - **Cross-table support** - operations can span multiple tables
-- **No read operations** in write transactions (use `TransactGetItems` separately)
+- **Reads see committed data.** Ordinary repository reads inside the callback cannot see writes buffered by that transaction.
+- **PartiQL statements** must run outside a repository transaction.
 - **Atomic execution** - all operations succeed or all fail
 
 ### Error Handling
 
 ```typescript
 const handleTransactionErrors = async () => {
-    const queryRunner = datasourceManager.connection.createQueryRunner()
+    const queryRunner = getConnection().createQueryRunner()
     
     await queryRunner.startTransaction()
     try {
@@ -349,7 +275,7 @@ const handleTransactionErrors = async () => {
 
 ```typescript
 const complexTransaction = async () => {
-    const queryRunner = datasourceManager.connection.createQueryRunner()
+    const queryRunner = getConnection().createQueryRunner()
     
     await queryRunner.startTransaction()
     try {
@@ -408,27 +334,3 @@ const complexTransaction = async () => {
 3. **Idempotent operations** - Design operations to be safely retryable
 4. **Batch related changes** - Group logically related operations together
 5. **Monitor limits** - Stay well under the 100 operation limit per transaction
-
-### Migration from Non-Transactional Code
-
-Existing code will continue to work without modification. To add transaction support:
-
-```typescript
-// Before (non-transactional)
-await repository.put(user)
-await repository.put(order)
-await repository.delete(cart)
-
-// After (transactional)
-const queryRunner = connection.createQueryRunner()
-await queryRunner.startTransaction()
-try {
-    await repository.put(user)      // Now participates in transaction
-    await repository.put(order)     // Now participates in transaction  
-    await repository.delete(cart)   // Now participates in transaction
-    await queryRunner.commitTransaction()
-} catch (error) {
-    await queryRunner.rollbackTransaction()
-    throw error
-}
-```

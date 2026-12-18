@@ -3,6 +3,7 @@ import { ScanOptions } from '../models/ScanOptions'
 import { BatchWriteItem } from '../models/BatchWriteItem'
 import { ObjectId } from 'typeorm/driver/mongodb/typings'
 import { ObjectLiteral } from 'typeorm/common/ObjectLiteral'
+import { EntityTarget } from 'typeorm/common/EntityTarget'
 import { SelectQueryBuilder } from 'typeorm/query-builder/SelectQueryBuilder'
 import { DeepPartial } from 'typeorm/common/DeepPartial'
 import { FindOneOptions } from 'typeorm/find-options/FindOneOptions'
@@ -37,6 +38,14 @@ export class DynamoRepository<
      * Query runner provider used for this repository.
      */
     readonly queryRunner?: DynamoQueryRunner
+
+    constructor (target: EntityTarget<Entity>, manager: DynamoEntityManager, queryRunner?: DynamoQueryRunner) {
+        super(target, manager, queryRunner ?? manager.queryRunner)
+        if (this.queryRunner) {
+            // Explicitly bound repositories use their own runner even inside a decorator context.
+            Object.defineProperty(this, 'manager', { value: manager })
+        }
+    }
 
     /**
      * Creates a new query builder that can be used to build a sql query.
