@@ -3,7 +3,6 @@ import {
     PutItemInput,
     ScanInput,
     QueryInput,
-    BatchWriteItemInput,
     DeleteTableInput,
     DeleteItemInput,
     BatchGetItemInput,
@@ -25,6 +24,7 @@ import { environmentUtils } from './utils/environment-utils'
 import {
     BatchGetCommand,
     BatchWriteCommand,
+    BatchWriteCommandInput,
     DeleteCommand,
     DynamoDBDocumentClient,
     PutCommand, UpdateCommand, UpdateCommandInput,
@@ -104,7 +104,7 @@ export class DynamoClient {
         return this.getClient().send(new BatchGetCommand(params))
     }
 
-    batchWrite (params: BatchWriteItemInput) {
+    batchWrite (params: BatchWriteCommandInput) {
         if (environmentUtils.isTrue('DEBUG_DYNAMODB')) {
             console.log('dynamodb batchWrite', params)
         }

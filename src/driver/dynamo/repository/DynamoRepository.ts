@@ -40,10 +40,14 @@ export class DynamoRepository<
     readonly queryRunner?: DynamoQueryRunner
 
     constructor (target: EntityTarget<Entity>, manager: DynamoEntityManager, queryRunner?: DynamoQueryRunner) {
-        super(target, manager, queryRunner ?? manager.queryRunner)
-        if (this.queryRunner) {
+        const runner = queryRunner ?? manager.queryRunner
+        const boundManager = runner
+            ? (runner.manager?.queryRunner === runner ? runner.manager : runner.connection.createEntityManager(runner))
+            : manager
+        super(target, boundManager, runner)
+        if (runner) {
             // Explicitly bound repositories use their own runner even inside a decorator context.
-            Object.defineProperty(this, 'manager', { value: manager })
+            Object.defineProperty(this, 'manager', { value: boundManager })
         }
     }
 

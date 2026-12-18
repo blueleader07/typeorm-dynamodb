@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { NumberValue } from '@aws-sdk/lib-dynamodb'
 import { marshall } from '@aws-sdk/util-dynamodb'
 import sinon from 'sinon'
 import { Column, Entity, PrimaryColumn } from 'typeorm'
@@ -112,6 +113,27 @@ describe('repository transactions', () => {
         ] })
     })
 
+    it.each([
+        [true, 'Y'], ['Y', 'Y'], [false, 'N'], ['N', 'N']
+    ])('stores indicator %p as %s in ordinary and transactional writes', async (indicator, stored) => {
+        const put = sinon.stub(DynamoClient.prototype, 'put').resolves(success)
+        const commit = sinon.stub(DynamoClient.prototype, 'transactWrite').resolves(success)
+        // Older callers may already encode indicator values before handing them to a repository.
+        const item = { ...account, enabled: indicator as unknown as Account['enabled'] }
+        const payload = {
+            TableName: 'transaction_entities',
+            Item: { ...account, enabled: stored, 'tenant#enabled': `team#${stored}` }
+        }
+
+        await getRepository(Account).putOne({ ...item })
+        await getConnection().transaction(async (manager: DynamoEntityManager) => {
+            await manager.getRepository(Account).putOne({ ...item })
+        })
+
+        expect(put.firstCall.args[0]).toEqual(payload)
+        expect(commit.firstCall.args[0]).toEqual({ TransactItems: [{ Put: payload }] })
+    })
+
     it('discards buffered writes when the callback throws', async () => {
         const put = sinon.stub(DynamoClient.prototype, 'put').resolves(success)
         const commit = sinon.stub(DynamoClient.prototype, 'transactWrite').resolves(success)
@@ -129,6 +151,102 @@ describe('repository transactions', () => {
             await manager.getRepository(UniqueAccount).putIfAbsent({ id: 'unique' })
         })
         expect(commit.firstCall.args[0]).toEqual({ TransactItems: [{ Put: uniquePut }] })
+    })
+
+    it('uses an explicitly supplied runner even when the constructor receives the default manager', async () => {
+        const put = sinon.stub(DynamoClient.prototype, 'put').resolves(success)
+        const commit = sinon.stub(DynamoClient.prototype, 'transactWrite').resolves(success)
+        const connection = getConnection()
+        const runner = connection.createQueryRunner()
+        const repository = new AccountRepository(Account, connection.manager, runner)
+
+        await runner.startTransaction()
+        try {
+            await repository.putOne({ ...account })
+            expect(put.called).toBe(false)
+            await runner.rollbackTransaction()
+        } finally {
+            await runner.release()
+        }
+        expect(commit.called).toBe(false)
+    })
+
+    it('snapshots mapped put and update values before the caller can change their contents', async () => {
+        const commit = sinon.stub(DynamoClient.prototype, 'transactWrite').resolves(success)
+        const profile = {
+            labels: ['original'],
+            binary: Buffer.from([1, 2]),
+            map: new Map([['color', { value: 'blue' }]]),
+            price: NumberValue.from('9007199254740993'),
+            scores: new Set([1, 2])
+        }
+        const patch = { notes: ['first'] }
+        await getConnection().transaction(async (manager: DynamoEntityManager) => {
+            await manager.getRepository(Account).putOne({ ...account, profile } as Account)
+            await manager.getRepository(UniqueAccount).updateExpression({
+                where: { id: 'update' }, setValues: { patch }
+            })
+            profile.labels[0] = 'modified'
+            profile.binary[0] = 9
+            profile.map.get('color')!.value = 'red'
+            Object.assign(profile.price, { value: '0' })
+            profile.scores.add(99)
+            patch.notes.push('later')
+        })
+
+        const items = commit.firstCall.args[0].TransactItems
+        const committedProfile = items?.[0].Put?.Item?.profile
+        expect(committedProfile).toEqual({
+            labels: ['original'], binary: Buffer.from([1, 2]),
+            map: new Map([['color', { value: 'blue' }]]),
+            price: NumberValue.from('9007199254740993'), scores: new Set([1, 2])
+        })
+        expect(marshall({ profile: committedProfile }).profile.M?.price).toEqual({ N: '9007199254740993' })
+        expect(items?.[1].Update?.ExpressionAttributeValues?.[':patch']).toEqual({ notes: ['first'] })
+    })
+
+    it('snapshots raw batch puts and delete keys before commit', async () => {
+        const commit = sinon.stub(DynamoClient.prototype, 'transactWrite').resolves(success)
+        const item = { id: 'new', nested: { value: 'original' } }
+        const key = { id: 'old' }
+
+        await getConnection().transaction(async (manager: DynamoEntityManager) => {
+            await manager.getRepository(UniqueAccount).batchWrite([
+                { type: 'PutRequest', item }, { type: 'DeleteRequest', item: key }
+            ])
+            item.id = 'different-put'
+            item.nested.value = 'changed'
+            key.id = 'different-delete'
+        })
+
+        expect(commit.firstCall.args[0]).toEqual({ TransactItems: [
+            { Put: { TableName: 'transaction_uniqueness', Item: { id: 'new', nested: { value: 'original' } } } },
+            { Delete: { TableName: 'transaction_uniqueness', Key: { id: 'old' } } }
+        ] })
+    })
+
+    it('snapshots ArrayBuffer and the exact byte ranges of offset views', async () => {
+        const commit = sinon.stub(DynamoClient.prototype, 'transactWrite').resolves(success)
+        const bytes = new Uint8Array([10, 20, 30, 40, 50, 60, 70, 80])
+        const buffer = bytes.buffer
+        const typed = new Uint16Array(buffer, 2, 2)
+        const view = new DataView(buffer, 1, 3)
+
+        await getConnection().transaction(async (manager: DynamoEntityManager) => {
+            await manager.getRepository(UniqueAccount).batchWrite([
+                { type: 'PutRequest', item: { id: 'binary', buffer, typed, view } }
+            ])
+            bytes.fill(255)
+        })
+
+        const item = commit.firstCall.args[0].TransactItems?.[0].Put?.Item
+        expect(item?.buffer).toBeInstanceOf(ArrayBuffer)
+        expect(item?.typed).toBeInstanceOf(Uint16Array)
+        expect(item?.view).toBeInstanceOf(DataView)
+        expect([...new Uint8Array(item?.buffer)]).toEqual([10, 20, 30, 40, 50, 60, 70, 80])
+        const viewBytes = (value: ArrayBufferView) => [...new Uint8Array(value.buffer, value.byteOffset, value.byteLength)]
+        expect(viewBytes(item?.typed)).toEqual([30, 40, 50, 60])
+        expect(viewBytes(item?.view)).toEqual([20, 30, 40])
     })
 
     it('uses the same transformed update payload inside and outside transactions', async () => {
@@ -182,6 +300,40 @@ describe('repository transactions', () => {
             { Delete: { TableName: 'transaction_uniqueness', Key: { id: 'old-2' } } },
             { Put: { TableName: 'transaction_uniqueness', Item: { id: 'raw' } } }
         ] })
+    })
+
+    it('retries only unprocessed deletes before advancing to the next query page', async () => {
+        const table = 'transaction_uniqueness'
+        const scan = sinon.stub(DynamoClient.prototype, 'scan')
+        const cursor = marshall({ id: 'two' })
+        scan.onFirstCall().resolves({ ...success, Items: [marshall({ id: 'one' }), cursor], LastEvaluatedKey: cursor })
+        scan.onSecondCall().resolves({ ...success, Items: [marshall({ id: 'three' })] })
+        const request = (id: string) => ({ DeleteRequest: { Key: { id } } })
+        const batch = sinon.stub(DynamoClient.prototype, 'batchWrite').resolves(success)
+        batch.onFirstCall().resolves({ ...success, UnprocessedItems: { [table]: [request('two')] } })
+
+        await expect(getRepository(UniqueAccount).deleteQueryBatch({ limit: 2 })).resolves.toBe(3)
+        expect(batch.getCalls().map(call => call.args[0])).toEqual([
+            { RequestItems: { [table]: [request('one'), request('two')] } },
+            { RequestItems: { [table]: [request('two')] } },
+            { RequestItems: { [table]: [request('three')] } }
+        ])
+        expect(batch.secondCall.calledBefore(scan.secondCall)).toBe(true)
+    })
+
+    it('fails without advancing the query cursor if batch deletes remain unprocessed', async () => {
+        const key = marshall({ id: 'unprocessed' })
+        const scan = sinon.stub(DynamoClient.prototype, 'scan').resolves({
+            ...success, Items: [key], LastEvaluatedKey: key
+        })
+        const batch = sinon.stub(DynamoClient.prototype, 'batchWrite').resolves({
+            ...success, UnprocessedItems: { transaction_uniqueness: [{ DeleteRequest: { Key: { id: 'unprocessed' } } }] }
+        })
+
+        await expect(getRepository(UniqueAccount).deleteQueryBatch({ limit: 1 }))
+            .rejects.toThrow("Could not complete all batch deletes for 'transaction_uniqueness' after 5 retries (1 unprocessed).")
+        expect(batch.callCount).toBe(6)
+        expect(scan.callCount).toBe(1)
     })
 
     it('propagates the failed condition without sending individual writes', async () => {
