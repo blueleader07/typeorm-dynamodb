@@ -16,6 +16,7 @@ import { AddOptions } from '../models/AddOptions'
 import { DeleteResult } from 'typeorm/query-builder/result/DeleteResult'
 import { UpdateResult } from 'typeorm/query-builder/result/UpdateResult'
 import { UpdateExpressionOptions } from '../models/UpdateExpressionOptions'
+import { ConditionalWriteOptions, WriteCondition } from '../models/WriteCondition'
 import { FindOptionsWhere } from 'typeorm/find-options/FindOptionsWhere'
 import { SaveOptions } from 'typeorm/repository/SaveOptions'
 
@@ -129,8 +130,8 @@ export class DynamoRepository<
         return this.manager.putMany(this.metadata.tableName, content)
     }
 
-    putOne (content: DeepPartial<Entity | Entity[]>) {
-        return this.manager.putOne(this.metadata.tableName, content)
+    putOne (content: DeepPartial<Entity | Entity[]>, options?: ConditionalWriteOptions) {
+        return this.manager.putOne(this.metadata.tableName, content, options)
     }
 
     /** Inserts an item only if its primary key is absent. */
@@ -153,8 +154,13 @@ export class DynamoRepository<
         return this.manager.delete(this.metadata.tableName, criteria)
     }
 
-    deleteOne (key: QueryDeepPartialEntity<Entity>) {
-        return this.manager.deleteOne(this.metadata.tableName, key)
+    deleteOne (key: QueryDeepPartialEntity<Entity>, options?: ConditionalWriteOptions) {
+        return this.manager.deleteOne(this.metadata.tableName, key, options)
+    }
+
+    /** Checks another item's state when the current transaction commits. */
+    conditionCheck (key: QueryDeepPartialEntity<Entity>, condition: WriteCondition) {
+        return this.manager.conditionCheck(this.metadata.tableName, key, condition)
     }
 
     deleteMany (keys: QueryDeepPartialEntity<Entity>[]) {

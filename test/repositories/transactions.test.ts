@@ -6,7 +6,7 @@ import { Column, Entity, PrimaryColumn } from 'typeorm'
 import { Transactional } from 'typeorm-transactional'
 import {
     DynamoClient, DynamoEntityManager, GlobalSecondaryIndex, PagingAndSortingRepository,
-    YesNoIndicatorTransformer, getConnection, getCustomRepository, getRepository, isConditionalCheckFailed, open
+    WriteCondition, YesNoIndicatorTransformer, getConnection, getCustomRepository, getRepository, isConditionalCheckFailed, open
 } from '../../src'
 
 @GlobalSecondaryIndex({ name: 'tenantEnabled', partitionKey: ['tenant', 'enabled'] })
@@ -40,6 +40,10 @@ const uniquePut = {
 }
 const success = { $metadata: {} }
 const itIntegration = process.env.FLOCI_INTEGRATION === 'true' ? it : it.skip
+const atRevision = (revision: number): WriteCondition => ({
+    expression: '#revision = :expected', names: { '#revision': 'revision' }, values: { ':expected': revision },
+    returnValuesOnConditionCheckFailure: 'ALL_OLD'
+})
 
 describe('repository transactions', () => {
     beforeAll(async () => {
@@ -84,6 +88,81 @@ describe('repository transactions', () => {
         await expect(getRepository(Account).findAll({ index: 'tenantEnabled', where: { tenant: 'team', enabled: true } }))
             .resolves.toEqual([{ ...storedAccount, enabled: true }])
         expect(query.firstCall.args[0].ExpressionAttributeValues).toEqual({ ':tenant_enabled': { S: 'team#Y' } })
+    })
+
+    it('submits check-only, conditional replacement, conditional delete, and REMOVE operations in order', async () => {
+        const put = sinon.stub(DynamoClient.prototype, 'put').resolves(success)
+        const remove = sinon.stub(DynamoClient.prototype, 'delete').resolves(success)
+        const update = sinon.stub(DynamoClient.prototype, 'update').resolves(success)
+        const commit = sinon.stub(DynamoClient.prototype, 'transactWrite').resolves(success)
+        const condition = atRevision(1)
+        const params = {
+            ConditionExpression: '#revision = :expected', ExpressionAttributeNames: { '#revision': 'revision' },
+            ExpressionAttributeValues: { ':expected': 1 }, ReturnValuesOnConditionCheckFailure: 'ALL_OLD'
+        }
+
+        await getConnection().transaction(async (manager: DynamoEntityManager) => {
+            const uniqueness = manager.getRepository(UniqueAccount)
+            await uniqueness.conditionCheck({ id: 'guard' }, condition)
+            await manager.getRepository(Account).putOne({ ...account }, { condition })
+            await uniqueness.deleteOne({ id: 'old' }, { condition })
+            await uniqueness.updateExpression({
+                where: { id: 'lease' }, setValues: { state: 'dispatched' }, addValues: { attempts: 1 },
+                remove: ['lease', 'metadata.owner'], condition
+            })
+            condition.values![':expected'] = 99
+            expect(put.called || remove.called || update.called || commit.called).toBe(false)
+        })
+
+        expect(commit.callCount).toBe(1)
+        expect(commit.firstCall.args[0]).toEqual({ TransactItems: [
+            { ConditionCheck: { TableName: 'transaction_uniqueness', Key: { id: 'guard' }, ...params } },
+            { Put: { TableName: 'transaction_entities', Item: storedAccount, ...params } },
+            { Delete: { TableName: 'transaction_uniqueness', Key: { id: 'old' }, ...params } },
+            { Update: {
+                TableName: 'transaction_uniqueness', Key: { id: 'lease' }, ...params,
+                UpdateExpression: 'SET #state = :state REMOVE #lease, #metadata.#owner ADD #attempts :attempts',
+                ExpressionAttributeNames: {
+                    '#state': 'state', '#attempts': 'attempts', '#lease': 'lease', '#metadata': 'metadata',
+                    '#owner': 'owner', '#revision': 'revision'
+                },
+                ExpressionAttributeValues: { ':state': 'dispatched', ':attempts': 1, ':expected': 1 }
+            } }
+        ] })
+    })
+
+    it('sends conditional single-item puts and deletes immediately outside transactions', async () => {
+        const put = sinon.stub(DynamoClient.prototype, 'put').resolves(success)
+        const remove = sinon.stub(DynamoClient.prototype, 'delete').resolves(success)
+        const commit = sinon.stub(DynamoClient.prototype, 'transactWrite').resolves(success)
+        const options = { condition: { expression: 'attribute_exists(#pk)', names: { '#pk': 'id' } } }
+        const params = { ConditionExpression: 'attribute_exists(#pk)', ExpressionAttributeNames: { '#pk': 'id' } }
+        const repository = getRepository(UniqueAccount)
+
+        await repository.putOne({ id: 'one' }, options)
+        await repository.deleteOne({ id: 'one' }, options)
+        await expect(repository.conditionCheck({ id: 'one' }, options.condition)).rejects.toThrow('requires an active repository transaction')
+        expect(put.firstCall.args[0]).toEqual({ TableName: 'transaction_uniqueness', Item: { id: 'one' }, ...params })
+        expect(remove.firstCall.args[0]).toEqual({ TableName: 'transaction_uniqueness', Key: { id: 'one' }, ...params })
+        expect(commit.called).toBe(false)
+    })
+
+    it('validates explicit REMOVE paths and supports remove-only updates', async () => {
+        const update = sinon.stub(DynamoClient.prototype, 'update').resolves(success)
+
+        await expect(getRepository(Account).updateExpression({ where: { id: 'one' }, remove: ['enabled'] }))
+            .rejects.toThrow("Cannot remove composite index component 'enabled'")
+        await expect(getRepository(UniqueAccount).updateExpression({ where: { id: 'one' }, remove: ['id'] }))
+            .rejects.toThrow("Cannot remove primary key 'id'")
+        await expect(getRepository(UniqueAccount).updateExpression({ where: { id: 'one' }, setValues: { lease: 1 }, remove: ['lease'] }))
+            .rejects.toThrow("Attribute 'lease' appears in more than one update action")
+        expect(update.called).toBe(false)
+
+        await getRepository(UniqueAccount).updateExpression({ where: { id: 'one' }, remove: ['lease'] })
+        expect(update.firstCall.args[0]).toEqual({
+            TableName: 'transaction_uniqueness', Key: { id: 'one' },
+            UpdateExpression: 'REMOVE #lease', ExpressionAttributeNames: { '#lease': 'lease' }
+        })
     })
 
     it('uses the decorator context for a pre-existing custom repository and does not expose buffered writes to reads', async () => {
@@ -420,5 +499,45 @@ describe('repository transactions', () => {
         expect(await uniqueRepository.findOneBy({ id })).toBeNull()
         expect(await accountRepository.findOneBy({ id })).toBeNull()
         expect(await uniqueRepository.findOneBy({ id: `${id}-taken` })).toEqual({ id: `${id}-taken` })
+    })
+
+    itIntegration('rolls back failed check, put, and delete conditions and commits when they all match', async () => {
+        const prefix = randomUUID()
+        const guard = { id: `${prefix}-guard`, revision: 1 }
+        const old = { id: `${prefix}-put`, revision: 1, obsolete: true }
+        const removed = { id: `${prefix}-delete`, revision: 1 }
+        const lease = { id: `${prefix}-update`, revision: 1, lease: 'token', attempts: 0 }
+        const repository = getRepository(UniqueAccount)
+        await repository.putMany([guard, old, removed, lease])
+
+        const apply = (failedIndex?: number) => getConnection().transaction(async (manager: DynamoEntityManager) => {
+            const scope = manager.getRepository(UniqueAccount)
+            const revision = (index: number) => atRevision(index === failedIndex ? 99 : 1)
+            await scope.conditionCheck({ id: guard.id }, revision(0))
+            const replacement = { id: old.id, revision: 2 }
+            await scope.putOne(replacement, { condition: revision(1) })
+            await scope.deleteOne({ id: removed.id }, { condition: revision(2) })
+            await scope.updateExpression({
+                where: { id: lease.id }, setValues: { state: 'dispatched' }, addValues: { attempts: 1 }, remove: ['lease']
+            })
+        })
+
+        for (const failedIndex of [0, 1, 2]) {
+            await expect(apply(failedIndex)).rejects.toMatchObject({
+                name: 'TransactionCanceledException',
+                CancellationReasons: [0, 1, 2, 3].map(index => expect.objectContaining({
+                    Code: index === failedIndex ? 'ConditionalCheckFailed' : 'None'
+                }))
+            })
+            expect(await repository.findOneBy({ id: old.id })).toEqual(old)
+            expect(await repository.findOneBy({ id: removed.id })).toEqual(removed)
+            expect(await repository.findOneBy({ id: lease.id })).toEqual(lease)
+        }
+
+        await apply()
+        expect(await repository.findOneBy({ id: guard.id })).toEqual(guard)
+        expect(await repository.findOneBy({ id: old.id })).toEqual({ id: old.id, revision: 2 })
+        expect(await repository.findOneBy({ id: removed.id })).toBeNull()
+        expect(await repository.findOneBy({ id: lease.id })).toEqual({ id: lease.id, revision: 1, attempts: 1, state: 'dispatched' })
     })
 })

@@ -1,4 +1,5 @@
 import { IfNotExists } from './IfNotExists'
+import { WriteCondition } from './WriteCondition'
 
 const documentPath = /^[a-zA-Z_][a-zA-Z0-9_]*(?:\[\d+\])*(?:\.[a-zA-Z_][a-zA-Z0-9_]*(?:\[\d+\])*)*$/
 
@@ -13,17 +14,14 @@ export enum UpdateExpressionType {
  * Optional ConditionExpression applied to an update. Reference attributes as `#name`
  * and values as `:name`; `names` and `values` must not reuse the update's own placeholders.
  */
-export interface UpdateCondition {
-    expression: string
-    names?: Record<string, string>
-    values?: Record<string, unknown>
-}
+export { WriteCondition as UpdateCondition } from './WriteCondition'
 
 export class UpdateExpressionOptions {
     addValues?: any
     setValues?: any
+    remove?: readonly string[]
     where: any
-    condition?: UpdateCondition
+    condition?: WriteCondition
 
     static toAttributeNames (options: UpdateExpressionOptions) {
         return this.build(options).ExpressionAttributeNames
@@ -62,6 +60,9 @@ export class UpdateExpressionOptions {
             names[`#${token}`] = attribute
             return `#${token}`
         }
+        const removePath = (attribute: string) => documentPath.test(attribute)
+            ? attribute.replace(/[a-zA-Z_][a-zA-Z0-9_]*/g, alias)
+            : alias(attribute)
 
         for (const [entries, action] of [
             [Object.entries(options.setValues || {}), UpdateExpressionType.SET],
@@ -72,9 +73,7 @@ export class UpdateExpressionOptions {
                 attributes.add(attribute)
 
                 if (value === undefined) {
-                    remove.push(documentPath.test(attribute)
-                        ? attribute.replace(/[a-zA-Z_][a-zA-Z0-9_]*/g, alias)
-                        : alias(attribute))
+                    remove.push(removePath(attribute))
                     continue
                 }
 
@@ -90,6 +89,13 @@ export class UpdateExpressionOptions {
                     else add.push(`${name} ${placeholder}`)
                 }
             }
+        }
+
+        for (const attribute of options.remove ?? []) {
+            if (!attribute.trim()) throw new Error('REMOVE requires a non-empty attribute path.')
+            if (attributes.has(attribute)) throw new Error(`Attribute '${attribute}' appears in more than one update action.`)
+            attributes.add(attribute)
+            remove.push(removePath(attribute))
         }
 
         const clauses: string[] = []

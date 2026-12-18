@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `putOne()` and `deleteOne()` accept custom write conditions in standalone and transactional writes. `conditionCheck()` queues a check-only item in a repository transaction.
+- `updateExpression()` accepts an explicit `remove` list alongside `SET`, `ADD`, and write conditions.
+
 ## [4.0.2]
 
 ### Added
