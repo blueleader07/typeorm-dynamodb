@@ -108,7 +108,7 @@ describe('repository transactions', () => {
             await uniqueness.deleteOne({ id: 'old' }, { condition })
             await uniqueness.updateExpression({
                 where: { id: 'lease' }, setValues: { state: 'dispatched' }, addValues: { attempts: 1 },
-                remove: ['lease', 'metadata.owner'], condition
+                remove: ['lease', 'metadata[1].lease-owner'], condition
             })
             condition.values![':expected'] = 99
             expect(put.called || remove.called || update.called || commit.called).toBe(false)
@@ -121,10 +121,10 @@ describe('repository transactions', () => {
             { Delete: { TableName: 'transaction_uniqueness', Key: { id: 'old' }, ...params } },
             { Update: {
                 TableName: 'transaction_uniqueness', Key: { id: 'lease' }, ...params,
-                UpdateExpression: 'SET #state = :state REMOVE #lease, #metadata.#owner ADD #attempts :attempts',
+                UpdateExpression: 'SET #state = :state REMOVE #lease, #metadata[1].#lease_owner ADD #attempts :attempts',
                 ExpressionAttributeNames: {
                     '#state': 'state', '#attempts': 'attempts', '#lease': 'lease', '#metadata': 'metadata',
-                    '#owner': 'owner', '#revision': 'revision'
+                    '#lease_owner': 'lease-owner', '#revision': 'revision'
                 },
                 ExpressionAttributeValues: { ':state': 'dispatched', ':attempts': 1, ':expected': 1 }
             } }
@@ -154,6 +154,8 @@ describe('repository transactions', () => {
             .rejects.toThrow("Cannot remove composite index component 'enabled'")
         await expect(getRepository(UniqueAccount).updateExpression({ where: { id: 'one' }, remove: ['id'] }))
             .rejects.toThrow("Cannot remove primary key 'id'")
+        await expect(getRepository(UniqueAccount).updateExpression({ where: { id: 'one' }, remove: ['metadata[bad].owner'] }))
+            .rejects.toThrow('Invalid REMOVE attribute path')
         await expect(getRepository(UniqueAccount).updateExpression({ where: { id: 'one' }, setValues: { lease: 1 }, remove: ['lease'] }))
             .rejects.toThrow("Attribute 'lease' appears in more than one update action")
         expect(update.called).toBe(false)
@@ -162,6 +164,13 @@ describe('repository transactions', () => {
         expect(update.firstCall.args[0]).toEqual({
             TableName: 'transaction_uniqueness', Key: { id: 'one' },
             UpdateExpression: 'REMOVE #lease', ExpressionAttributeNames: { '#lease': 'lease' }
+        })
+
+        await getRepository(UniqueAccount).updateExpression({ where: { id: 'one' }, remove: ['metadata.lease-owner'] })
+        expect(update.secondCall.args[0]).toEqual({
+            TableName: 'transaction_uniqueness', Key: { id: 'one' },
+            UpdateExpression: 'REMOVE #metadata.#lease_owner',
+            ExpressionAttributeNames: { '#metadata': 'metadata', '#lease_owner': 'lease-owner' }
         })
     })
 
@@ -506,7 +515,11 @@ describe('repository transactions', () => {
         const guard = { id: `${prefix}-guard`, revision: 1 }
         const old = { id: `${prefix}-put`, revision: 1, obsolete: true }
         const removed = { id: `${prefix}-delete`, revision: 1 }
-        const lease = { id: `${prefix}-update`, revision: 1, lease: 'token', attempts: 0 }
+        const lease = {
+            id: `${prefix}-update`, revision: 1, lease: 'token', attempts: 0,
+            metadata: [{ 'lease-owner': 'worker' }, { 'lease-owner': 'old', keep: true }],
+            'metadata[1].lease-owner': 'literal'
+        }
         const repository = getRepository(UniqueAccount)
         await repository.putMany([guard, old, removed, lease])
 
@@ -518,7 +531,8 @@ describe('repository transactions', () => {
             await scope.putOne(replacement, { condition: revision(1) })
             await scope.deleteOne({ id: removed.id }, { condition: revision(2) })
             await scope.updateExpression({
-                where: { id: lease.id }, setValues: { state: 'dispatched' }, addValues: { attempts: 1 }, remove: ['lease']
+                where: { id: lease.id }, setValues: { state: 'dispatched' }, addValues: { attempts: 1 },
+                remove: ['lease', 'metadata[1].lease-owner']
             })
         })
 
@@ -538,6 +552,9 @@ describe('repository transactions', () => {
         expect(await repository.findOneBy({ id: guard.id })).toEqual(guard)
         expect(await repository.findOneBy({ id: old.id })).toEqual({ id: old.id, revision: 2 })
         expect(await repository.findOneBy({ id: removed.id })).toBeNull()
-        expect(await repository.findOneBy({ id: lease.id })).toEqual({ id: lease.id, revision: 1, attempts: 1, state: 'dispatched' })
+        expect(await repository.findOneBy({ id: lease.id })).toEqual({
+            id: lease.id, revision: 1, attempts: 1, state: 'dispatched',
+            metadata: [{ 'lease-owner': 'worker' }, { keep: true }], 'metadata[1].lease-owner': 'literal'
+        })
     })
 })

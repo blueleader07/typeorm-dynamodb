@@ -279,7 +279,7 @@ An explicit `undefined` in `setValues` or `addValues` cannot remove a composite 
 
 ### Remove attributes in an update
 
-Pass `remove` with attribute names or document paths to emit a `REMOVE` clause. It can run alongside assignments, increments, and a condition in one update, including at transaction commit. Primary keys and source attributes for a derived composite index key cannot be removed this way.
+Pass `remove` with attribute names or document paths to emit a `REMOVE` clause. For example, `metadata[1].lease-owner` removes `lease-owner` from the second list item. REMOVE can run alongside assignments, increments, and a condition in one update, including at transaction commit. Primary keys and source attributes for a derived composite index key cannot be removed this way.
 
 ```typescript
 await getRepository(Job).updateExpression({

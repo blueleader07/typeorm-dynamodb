@@ -2,6 +2,13 @@ import { IfNotExists } from './IfNotExists'
 import { WriteCondition } from './WriteCondition'
 
 const documentPath = /^[a-zA-Z_][a-zA-Z0-9_]*(?:\[\d+\])*(?:\.[a-zA-Z_][a-zA-Z0-9_]*(?:\[\d+\])*)*$/
+const pathSegment = /^([^[\]]+)((?:\[\d+\])*)$/
+
+export const parseRemovePath = (path: string) => path.split('.').map(segment => {
+    const match = pathSegment.exec(segment)
+    if (!match || !match[1].trim()) throw new Error('Invalid REMOVE attribute path: ' + path)
+    return { attribute: match[1], indexes: match[2] }
+})
 
 export enum UpdateExpressionType {
     ADD = 'ADD',
@@ -92,10 +99,9 @@ export class UpdateExpressionOptions {
         }
 
         for (const attribute of options.remove ?? []) {
-            if (!attribute.trim()) throw new Error('REMOVE requires a non-empty attribute path.')
             if (attributes.has(attribute)) throw new Error(`Attribute '${attribute}' appears in more than one update action.`)
             attributes.add(attribute)
-            remove.push(removePath(attribute))
+            remove.push(parseRemovePath(attribute).map(segment => alias(segment.attribute) + segment.indexes).join('.'))
         }
 
         const clauses: string[] = []

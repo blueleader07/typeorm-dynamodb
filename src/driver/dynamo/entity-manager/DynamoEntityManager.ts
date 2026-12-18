@@ -15,7 +15,7 @@ import { DeleteResult } from 'typeorm/query-builder/result/DeleteResult'
 import { TypeORMError } from 'typeorm/error/TypeORMError'
 import { DynamoQueryRunner } from '../DynamoQueryRunner'
 import { DynamoDriver } from '../DynamoDriver'
-import { UpdateExpressionOptions } from '../models/UpdateExpressionOptions'
+import { parseRemovePath, UpdateExpressionOptions } from '../models/UpdateExpressionOptions'
 import { IfNotExists, ifNotExists } from '../models/IfNotExists'
 import { ConditionalWriteOptions, WriteCondition } from '../models/WriteCondition'
 import { paramHelper } from '../helpers/param-helper'
@@ -105,13 +105,14 @@ export class DynamoEntityManager extends EntityManager {
         const setValues = assignments && { ...assignments, ...where }
         // Include both explicit paths and undefined entries in ADD when validating index sources.
         const removals = Object.entries(addValues ?? {}).filter(([, value]) => value === undefined)
-        for (const attribute of options.remove ?? []) removals.push([attribute, undefined])
+        const explicitRemovalRoots = (options.remove ?? []).map(path => parseRemovePath(path)[0].attribute)
+        for (const root of explicitRemovalRoots) removals.push([root, undefined])
         for (const primaryColumn of metadata.primaryColumns) {
             const key = primaryColumn.propertyName
             if (assignments?.[key] instanceof IfNotExists) {
                 throw new Error(`ifNotExists cannot update primary key '${key}'.`)
             }
-            if (options.remove?.includes(key)) throw new TypeORMError(`Cannot remove primary key '${key}'.`)
+            if (explicitRemovalRoots.includes(key)) throw new TypeORMError(`Cannot remove primary key '${key}'.`)
         }
         if (setValues || removals.length) {
             const changes = { ...assignments, ...Object.fromEntries(removals) }
